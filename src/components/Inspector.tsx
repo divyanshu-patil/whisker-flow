@@ -320,6 +320,7 @@ const AnimationPanel = ({ c }: { c: TextClip | ImageClip }) => {
         </Section>
       )}
       {c.type === 'text' && perPart && <Section title={c.reveal === 'letter' ? 'Each letter in' : 'Each word in'} reset={b.reset('unit')}><MotionFields label="Animation" small gap={c.reveal === 'letter'} {...motionOf(c, 'unit')} /></Section>}
+      {c.type === 'text' && <Section title="Text out" reset={b.reset('out')}><MotionFields label="Animation" {...motionOf(c, 'out')} /></Section>}
       {c.type === 'text' && <Section title={c.reveal === 'letter' ? 'Each letter out' : 'Each word out'} reset={b.reset('leave')} open={c.leave.type !== 'none'}><MotionFields label="Animation" small gap {...motionOf(c, 'leave')} /></Section>}
       {!(c.type === 'image' && c.below) && (
         <Section title={c.type === 'text' ? 'Transition from the text before' : 'Transition from the clip before'} reset={b.reset('trans')}>
@@ -329,10 +330,10 @@ const AnimationPanel = ({ c }: { c: TextClip | ImageClip }) => {
           <button onClick={() => transitionEverywhere(c)}>Use on every cut of this track</button>
         </Section>
       )}
-      <Section title={c.type === 'text' ? 'Whole line in and out' : 'Clip in and out'} reset={b.reset('in', 'out')}>
+      {c.type === 'text' ? <Section title="Text in" reset={b.reset('in')}><MotionFields label="Animation" {...motionOf(c, 'in')} /></Section> : <Section title="Clip in and out" reset={b.reset('in', 'out')}>
         <MotionFields label="In" {...motionOf(c, 'in')} />
         <MotionFields label="Out" {...motionOf(c, 'out')} />
-      </Section>
+      </Section>}
       <Section title="Continuous motion" reset={b.reset('loop', 'mblur')}>
         <Choice label="Movement" {...b.str('loop.type')} options={names(LOOPS)} />
         {c.loop.type !== 'none' && <>
