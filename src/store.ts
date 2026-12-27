@@ -1,0 +1,623 @@
+import { useSyncExternalStore } from 'react';
+import { carve, clamp, findBeats, isActive, keyNear, newClip, parseLyrics, projectEnd, removeKey, scheduleAudio, setKey, splitClip, spreadWords, trimClip, uid, valueAt } from './engine.ts';
+import { exportVideo, type RenderSettings } from './exporter.ts';
+import type { Animatable, Asset, Assets, AudioClip, Clip, ImageClip, Project, StoredAsset, TextClip, Track, TrackKind } from './types.ts';
+
+/* The project is one mutable, JSON-safe object. Change it, then call emit() (redraw) or commit() (redraw + undo step + autosave). */
+
+const newTrack = (name: string, kind: TrackKind): Track => ({ id: uid(), name, kind, muted: false, locked: false, solo: false, volume: 1 });
+const newProject = (): Project => ({
+  v: 1, name: 'Untitled reel', w: 1080, h: 1920, fps: 30, bg: { c1: '#f8fbff', c2: '#e6e8ee', angle: 180 }, range: null, markers: [], media: [],
+  tracks: [newTrack('Lyrics', 'visual'), newTrack('Images', 'visual'), newTrack('Song', 'audio')], clips: [],
+});
+
+export interface MenuItem { label: string; run: () => void; keys?: string; disabled?: boolean }
+export interface RenderJob { id: string; name: string; progress: number; status: 'rendering' | 'done' | 'failed' | 'cancelled'; note: string; abort: AbortController }
+interface TapState { units: [clip: string, word: number][]; i: number; byWord: boolean }
+interface State {
+  project: Project; assets: Assets; sel: string[]; time: number;
+  playing: boolean; rate: number; loop: boolean; muted: boolean;
+  tool: 'select' | 'blade'; snap: boolean; page: 'edit' | 'deliver'; pps: number; // pps: timeline pixels per second
+  allLyrics: boolean; allImages: boolean; autoPlace: boolean; retime: boolean; // retime: lyrics and images follow a change of song speed
+  tap: TapState | null; menu: { x: number; y: number; items: (MenuItem | null)[] } | null;
+  jobs: RenderJob[]; toast: string; busy: boolean;
+}
+export const S: State = {
+  project: newProject(), assets: new Map(), sel: [], time: 0, playing: false, rate: 1, loop: false, muted: false,
+  tool: 'select', snap: true, page: 'edit', pps: 90, allLyrics: true, allImages: false, autoPlace: true, retime: true,
+  tap: null, menu: null, jobs: [], toast: '', busy: false,
+};
+
+let version = 0;
+const subs = new Set<() => void>(), ticks = new Set<() => void>();
+export const emit = () => { version++; subs.forEach(f => f()); };
+const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; };
+export const useStore = () => { useSyncExternalStore(subscribe, () => version); return S; };
+export const onTick = (f: () => void) => { ticks.add(f); return () => { ticks.delete(f); }; }; // playhead moved, no React render
+export const setTime = (t: number) => { S.time = Math.max(0, t); ticks.forEach(f => f()); };
+export const setUi = (patch: Partial<Pick<State, 'tool' | 'snap' | 'page' | 'loop' | 'menu' | 'allLyrics' | 'allImages' | 'autoPlace' | 'retime'>>) => { Object.assign(S, patch); emit(); };
+
+let toastTimer = 0;
+export function toast(msg: string) {
+  S.toast = msg; emit();
+  clearTimeout(toastTimer); toastTimer = window.setTimeout(() => { S.toast = ''; emit(); }, 4500);
+}
+
+export const byStart = (a: Clip, b: Clip) => a.start - b.start;
+const isLyric = (c: Clip): c is TextClip => c.type === 'text' && c.lyric;
+export const lyricClips = () => S.project.clips.filter(isLyric).sort(byStart);
+export const imageClips = () => S.project.clips.filter(c => c.type === 'image').sort(byStart);
+export const trackOf = (c: Clip) => S.project.tracks.find(t => t.id === c.track);
+export const isLocked = (c: Clip) => !!trackOf(c)?.locked;
+export const selected = () => S.project.clips.filter(c => S.sel.includes(c.id));
+const editable = () => selected().filter(c => !isLocked(c));
+export const mediaDur = (c: Clip) => { const a = c.type === 'audio' ? S.assets.get(c.asset) : null; return a?.type === 'audio' ? a.dur : Infinity; };
+export const toFrame = (t: number) => Math.round(t * S.project.fps) / S.project.fps;
+
+/* ---------- undo ---------- */
+
+let hist = [JSON.stringify(S.project)], at = 0, pending = 0;
+const autosave = (json: string) => db('readwrite', s => s.put(json, 'project')).catch(() => toast('Autosave failed. Use Save copy to keep your work.'));
+
+export function commit() {
+  clearTimeout(pending); pending = 0;
+  const json = JSON.stringify(S.project);
+  if (json !== hist[at]) {
+    hist = [...hist.slice(Math.max(0, at - 199), at + 1), json]; at = hist.length - 1;
+    autosave(json);
+  }
+  resyncAudio(); emit();
+}
+const commitSoon = () => { clearTimeout(pending); pending = window.setTimeout(commit, 350); };
+export const flush = () => { if (pending) commit(); }; // close the current undo step before a new gesture starts
+export const canUndo = () => at > 0 || !!pending;
+export const canRedo = () => at < hist.length - 1;
+export function undo(step: 1 | -1 = -1) {
+  if (S.tap) return;
+  if (pending) commit();
+  if (!hist[at + step]) return;
+  at += step;
+  S.project = JSON.parse(hist[at]);
+  S.sel = S.sel.filter(id => S.project.clips.some(c => c.id === id));
+  autosave(hist[at]);
+  resyncAudio(); emit();
+}
+function reset(project: Project) {
+  pause();
+  S.project = project; S.sel = []; hist = [JSON.stringify(project)]; at = 0;
+  setTime(0);
+}
+
+/* ---------- parameters ---------- */
+
+type Bag = Record<string, unknown>;
+export const read = (o: object, path: string) => path.split('.').reduce<unknown>((a, k) => (a as Bag)[k], o);
+const put = (o: object, path: string, v: unknown) => { const k = path.split('.'), last = k.pop()!; (k.reduce<unknown>((a, b) => (a as Bag)[b], o) as Bag)[last] = v; };
+
+// Clips a style change applies to: the selection, widened to every lyric or image when that scope is on.
+export function targets<C extends Clip>(c: C): C[] {
+  const all: Clip[] = isLyric(c) && S.allLyrics ? lyricClips() : c.type === 'image' && S.allImages ? imageClips() : editable().filter(o => o.type === c.type);
+  return all as C[];
+}
+export const localTime = (c: Clip) => clamp(S.time - c.start, 0, c.dur);
+
+export function edit(c: Clip, path: string, v: unknown) {
+  const animated = !!c.keys[path as Animatable]?.length;
+  for (const o of targets(c)) {
+    if (animated) setKey(o, path as Animatable, localTime(c), v as number);
+    else put(o, path, v);
+  }
+  emit(); commitSoon();
+}
+export function editOne(fn: () => void) { fn(); emit(); commitSoon(); }
+
+export function toggleKey(c: Clip, k: Animatable) {
+  const t = localTime(c), on = keyNear(c, k, t) >= 0;
+  for (const o of targets(c)) on ? removeKey(o, k, t) : setKey(o, k, t, valueAt(o, k, t));
+  commit();
+}
+export function jumpKey(c: Clip, k: Animatable, dir: 1 | -1) {
+  const ts = (c.keys[k] ?? []).map(q => q.t + c.start), next = dir > 0 ? ts.find(t => t > S.time + 0.005) : ts.findLast(t => t < S.time - 0.005);
+  if (next !== undefined) { pause(); setTime(next); emit(); }
+}
+
+/* ---------- timeline edits ---------- */
+
+export function select(ids: string[]) { S.sel = ids; emit(); }
+export const selectAll = () => select(S.project.clips.filter(c => !isLocked(c)).map(c => c.id));
+
+const drop = (gone: Clip[]) => { S.project.clips = S.project.clips.filter(c => !gone.includes(c)); };
+export function removeSelected(ripple = false) {
+  const gone = editable().sort((a, b) => b.start - a.start);
+  if (!gone.length) return;
+  drop(gone);
+  if (ripple) for (const g of gone) for (const c of S.project.clips) if (c.track === g.track && c.start >= g.start + g.dur - 1e-3) c.start -= g.dur;
+  S.sel = []; commit();
+}
+export function splitAt(time: number, clips: Clip[]) {
+  const made = clips.filter(c => !isLocked(c)).map(c => splitClip(c, time)).filter(c => c !== null);
+  S.project.clips.push(...made);
+  return made;
+}
+export function splitAtPlayhead() {
+  const under = S.project.clips.filter(c => isActive(c, S.time)), pick = under.filter(c => S.sel.includes(c.id));
+  const made = splitAt(S.time, pick.length ? pick : under);
+  if (!made.length) return toast('Move the playhead over an unlocked clip to split it.');
+  if (pick.length) S.sel = made.map(c => c.id);
+  commit();
+}
+export function trimToPlayhead(edge: 'l' | 'r') {
+  const under = S.project.clips.filter(c => isActive(c, S.time) && !isLocked(c)), pick = under.filter(c => S.sel.includes(c.id));
+  (pick.length ? pick : under).forEach(c => trimClip(c, edge, S.time, mediaDur(c))); commit();
+}
+// Settle clips after a move, trim or paste: whatever they landed on gives way.
+export function overwrite(placed: Clip[]) { S.project.clips = carve(S.project.clips, placed); commit(); }
+
+let clipboard: Clip[] = [];
+export function copySelected(cut = false) {
+  if (!S.sel.length) return;
+  clipboard = structuredClone(selected()).sort(byStart);
+  if (cut) removeSelected();
+}
+export const canPaste = () => clipboard.length > 0;
+export function paste() {
+  if (!clipboard.length) return;
+  const shift = S.time - clipboard[0].start, tracks = S.project.tracks;
+  const made = structuredClone(clipboard).map(c => {
+    const t = tracks.find(t => t.id === c.track && !t.locked) ?? tracks.find(t => t.kind === kindOfClip(c) && !t.locked) ?? addTrack(kindOfClip(c));
+    return { ...c, id: uid(), start: c.start + shift, track: t.id };
+  });
+  S.project.clips.push(...made); S.sel = made.map(c => c.id);
+  overwrite(made); seek(Math.max(...made.map(c => c.start + c.dur)));
+}
+export function duplicateSelected() {
+  const src = selected();
+  if (!src.length) return;
+  const shift = Math.max(...src.map(c => c.start + c.dur)) - Math.min(...src.map(c => c.start));
+  const made = structuredClone(src).map(c => ({ ...c, id: uid(), start: c.start + shift }));
+  S.project.clips.push(...made); S.sel = made.map(c => c.id); overwrite(made);
+}
+const OWN = ['id', 'type', 'start', 'dur', 'offset', 'speed', 'off', 'track', 'asset', 'words', 'lyric', 'crop', 'flip', 'keys'];
+const styleOf = (c?: Clip): object => (c ? structuredClone(Object.fromEntries(Object.entries(c).filter(([k]) => !OWN.includes(k)))) : {});
+export function pasteAttributes() {
+  const from = clipboard[0], to = editable().filter(c => c.type === from?.type);
+  if (!to.length) return toast('Copy a clip, then select clips of the same kind to receive its attributes.');
+  to.forEach(c => Object.assign(c, styleOf(from))); commit();
+}
+export function toggleEnabled() {
+  const cs = editable(), off = cs.some(c => !c.off);
+  cs.forEach(c => (c.off = off)); commit();
+}
+export function nudge(frames: number) {
+  const cs = editable(), d = Math.max(frames / S.project.fps, -Math.min(...cs.map(c => c.start)));
+  if (cs.length) { cs.forEach(c => (c.start += d)); emit(); commitSoon(); }
+}
+export function jumpEdit(dir: 1 | -1) {
+  const ts = [...new Set([0, ...S.project.markers, ...S.project.clips.flatMap(c => [c.start, c.start + c.dur])])].sort((a, b) => a - b);
+  const t = dir > 0 ? ts.find(t => t > S.time + 0.005) : ts.findLast(t => t < S.time - 0.005);
+  if (t !== undefined) { setTime(t); if (S.playing) play(S.rate); }
+}
+export function toggleMarker() {
+  const p = S.project, i = p.markers.findIndex(m => Math.abs(m - S.time) < 0.5 / p.fps);
+  i >= 0 ? p.markers.splice(i, 1) : p.markers.push(S.time);
+  commit();
+}
+export function setRange(edge: 'in' | 'out' | 'clear') {
+  const p = S.project, end = Math.max(projectEnd(p), S.time + 1), [a, b] = p.range ?? [0, end], t = S.time;
+  p.range = edge === 'clear' ? null : edge === 'in' ? [t, b > t + 0.05 ? b : end] : [a < t - 0.05 ? a : 0, Math.max(t, 0.1)];
+  commit();
+}
+
+/* ---------- time ---------- */
+
+export function setTiming(c: Clip, field: 'start' | 'end' | 'dur', t: number) {
+  if (field === 'start') {
+    const cs = editable(), d = Math.max(t - c.start, -Math.min(...cs.map(o => o.start)));
+    cs.forEach(o => (o.start += d)); return overwrite(cs);
+  }
+  trimClip(c, 'r', field === 'end' ? t : c.start + t, mediaDur(c)); overwrite([c]);
+}
+export function shiftLyrics(frames: number) {
+  const ls = lyricClips(), d = Math.max(frames / S.project.fps, -(ls[0]?.start ?? 0));
+  ls.forEach(c => (c.start += d)); commit();
+}
+// Play the same piece of source faster or slower. The clip gets shorter or longer to match.
+export function setSpeed(c: AudioClip | ImageClip, speed: number) {
+  const k = c.speed / speed, s0 = c.start, end = c.start + c.dur;
+  if (!Number.isFinite(k) || k === 1) return;
+  const inside = (t: number) => t >= s0 - 1e-3 && t < end, move = (t: number) => s0 + (t - s0) * k;
+  c.speed = speed;
+  if (c.type === 'audio') {
+    c.dur *= k; c.keys.volume?.forEach(q => (q.t *= k));
+    if (S.retime) {
+      for (const o of S.project.clips) {
+        if (o.type === 'audio' || !inside(o.start)) continue;
+        o.start = move(o.start); o.dur *= k;
+        if (o.type === 'text') o.words.forEach(w => (w.t *= k));
+        for (const ks of Object.values(o.keys)) ks.forEach(q => (q.t *= k));
+      }
+      S.project.markers = S.project.markers.map(m => (inside(m) ? move(m) : m));
+      if (S.project.range) S.project.range = S.project.range.map(m => (inside(m - 1e-3) ? move(m) : m)) as [number, number];
+    }
+  }
+  emit(); commitSoon();
+}
+const heard = (c: AudioClip) => { const a = S.assets.get(c.asset); return a?.type === 'audio' ? a.peaks.subarray(Math.floor(c.offset * 100), Math.ceil((c.offset + c.dur * c.speed) * 100)) : new Float32Array(); };
+export function normalize(c: AudioClip) {
+  const top = heard(c).reduce((m, v) => Math.max(m, v), 0);
+  if (top < 0.001) return toast('This clip is silent, so there is nothing to normalize.');
+  delete c.keys.volume; c.volume = Math.min(4, 0.95 / top); commit();
+}
+export function markBeats(c: AudioClip) {
+  const p = S.project, end = c.start + c.dur, beats = findBeats(heard(c)).map(t => c.start + t / c.speed);
+  if (!beats.length) return toast('No clear beats found. Add markers by hand with M while the song plays.');
+  p.markers = [...p.markers.filter(m => m < c.start || m > end), ...beats]; commit();
+  toast(`${beats.length} beat markers added. Clips snap to them.`);
+}
+
+export const timelineView = { width: 800 }; // visible lane width, kept current by the timeline
+export function setZoom(pps: number) { S.pps = clamp(pps, 3, 600); emit(); }
+export const zoomToFit = () => setZoom((timelineView.width - 40) / Math.max(1, projectEnd(S.project)));
+
+/* ---------- tracks ---------- */
+
+const kindOfClip = (c: Clip): TrackKind => (c.type === 'audio' ? 'audio' : 'visual');
+export function addTrack(kind: TrackKind) {
+  const t = newTrack(`${kind === 'audio' ? 'Audio' : 'Video'} ${S.project.tracks.filter(t => t.kind === kind).length + 1}`, kind);
+  if (kind === 'audio') S.project.tracks.push(t); else S.project.tracks.unshift(t);
+  return t;
+}
+export function removeTrack(t: Track) {
+  S.project.clips = S.project.clips.filter(c => c.track !== t.id); S.project.tracks = S.project.tracks.filter(k => k !== t);
+  S.sel = []; commit();
+}
+export function moveTrack(t: Track, by: 1 | -1) {
+  const ts = S.project.tracks, i = ts.indexOf(t);
+  if (ts[i + by]?.kind === t.kind) { ts.splice(i, 1); ts.splice(i + by, 0, t); commit(); }
+}
+// Send clips to the nearest layer above or below that has room, adding one at the very top or bottom if none does.
+export function moveLayer(dir: 1 | -1) {
+  for (const c of editable()) {
+    const ts = S.project.tracks, kind = kindOfClip(c), from = ts.findIndex(t => t.id === c.track);
+    const free = (t: Track) => t.kind === kind && !t.locked && !S.project.clips.some(o => o !== c && o.track === t.id && o.start < c.start + c.dur - 1e-3 && o.start + o.dur > c.start + 1e-3);
+    let to = dir > 0 ? ts.findLast((t, i) => i < from && free(t)) : ts.find((t, i) => i > from && free(t));
+    if (!to) { to = newTrack(`${kind === 'audio' ? 'Audio' : 'Video'} ${ts.filter(t => t.kind === kind).length + 1}`, kind); ts.splice(dir > 0 ? ts.findIndex(t => t.kind === kind) : ts.findLastIndex(t => t.kind === kind) + 1, 0, to); }
+    c.track = to.id;
+  }
+  commit();
+}
+export const trackLabel = (t: Track) => {
+  const same = S.project.tracks.filter(k => k.kind === t.kind), i = same.indexOf(t);
+  return t.kind === 'audio' ? `A${i + 1}` : `V${same.length - i}`;
+};
+// First unlocked track with room for the clip, preferring ones that already hold the same type.
+function trackFor(type: Clip['type'], start: number, dur: number) {
+  const { tracks, clips } = S.project, kind = type === 'audio' ? 'audio' : 'visual';
+  const free = tracks.filter(t => t.kind === kind && !t.locked && !clips.some(c => c.track === t.id && (c.type !== type || (c.start < start + dur - 1e-3 && c.start + c.dur > start + 1e-3))));
+  const home = { text: 'Lyrics', image: 'Images', audio: 'Song' }[type];
+  return (free.find(t => clips.some(c => c.track === t.id)) ?? free.find(t => t.name === home) ?? free[0] ?? addTrack(kind)).id;
+}
+
+/* ---------- titles, lyrics, images ---------- */
+
+const portrait = () => S.project.h > S.project.w;
+const textSpot = () => (portrait() ? { x: 0.5, y: 0.7, size: 190 } : { x: 0.72, y: 0.5, size: 170, wrap: 0.48 });
+const imageSpot = () => (portrait() ? { x: 0.5, y: 0.42, size: 760 } : { x: 0.29, y: 0.5, size: 680 });
+
+export function applyLayout(kind: 'stack' | 'side') {
+  const tall = portrait(), pos = kind === 'stack'
+    ? { image: { x: 0.5, y: tall ? 0.42 : 0.36, size: tall ? 760 : 520 }, text: { x: 0.5, y: tall ? 0.7 : 0.82, wrap: 0.86, size: 190 } }
+    : { image: { x: 0.27, y: 0.5, size: tall ? 470 : 680 }, text: { x: 0.73, y: 0.5, wrap: 0.48, size: tall ? 125 : 170 } };
+  for (const c of S.project.clips) if (c.type === 'image' || isLyric(c)) Object.assign(c, pos[c.type]);
+  commit();
+}
+
+export function addTitle() {
+  const c = newClip('text', { ...textSpot(), ...styleOf(lyricClips()[0]), x: 0.5, y: 0.2, start: S.time, dur: 2, words: [{ w: 'Your', t: 0 }, { w: 'title', t: 0.3 }] });
+  c.track = trackFor('text', c.start, c.dur);
+  S.project.clips.push(c); S.sel = [c.id]; commit();
+}
+
+export function importLyrics(text: string, name = 'lyrics') {
+  const p = S.project, song = p.clips.filter(c => c.type === 'audio').reduce((m, c) => Math.max(m, c.start + c.dur), 0);
+  const timed = /-->|\[\d+:\d+/.test(text), window = !timed && p.range;
+  const lines = parseLyrics(text, window ? window[1] - window[0] : song);
+  if (!lines.length) return toast(`No lyrics found in ${name}. Use an LRC, SRT, VTT or plain text file.`);
+  const old = lyricClips(), style = styleOf(old[0]);
+  p.clips = p.clips.filter(c => !isLyric(c));
+  const track = old[0]?.track ?? trackFor('text', 0, 1e6);
+  p.clips.push(...lines.map(l => newClip('text', { ...textSpot(), ...style, ...l, start: l.start + (window ? window[0] : 0), track, lyric: true })));
+  S.sel = []; commit();
+  toast(`${lines.length} lyric lines ${old.length ? 'replaced the old ones' : 'added'}.${timed ? '' : ' Use tap sync to match them to the song.'}`);
+}
+
+export function matchImages() {
+  const lines = lyricClips(), imgs = imageClips();
+  if (!lines.length || !imgs.length) return toast('Add lyrics and at least one image first.');
+  const made = lines.map((l, i): ImageClip => ({ ...structuredClone(imgs[i % imgs.length]), id: uid(), track: imgs[0].track, start: l.start, dur: l.dur }));
+  drop(imgs); S.project.clips.push(...made); S.sel = []; commit();
+}
+
+// Pictures move, time slots stay put.
+export function reorderImages(from: number, to: number) {
+  const list = imageClips(), slots = list.map(({ start, dur, track }) => ({ start, dur, track }));
+  if (from === to || !list[from] || !list[to]) return;
+  list.splice(to, 0, ...list.splice(from, 1));
+  list.forEach((c, i) => Object.assign(c, slots[i]));
+  commit();
+}
+
+/* ---------- media ---------- */
+
+const EXT = { audio: /\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mov|webm)$/i, image: /\.(png|jpe?g|gif|webp|avif|svg|bmp)$/i, lyrics: /\.(lrc|srt|vtt|txt)$/i, project: /\.json$/i };
+type FileKind = keyof typeof EXT;
+const kindOf = (f: File): FileKind | null => (Object.keys(EXT) as FileKind[]).find(k => EXT[k].test(f.name)) ?? (f.type.startsWith('image/') ? 'image' : /^(audio|video)\//.test(f.type) ? 'audio' : null);
+
+async function decode({ id, name, type, blob }: StoredAsset): Promise<Asset> {
+  if (type === 'audio') {
+    const buffer = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await blob.arrayBuffer());
+    const d = buffer.getChannelData(0), n = Math.ceil(buffer.duration * 100), step = d.length / n; // 100 peaks a second
+    const peaks = Float32Array.from({ length: n }, (_, i) => { let m = 0; for (let j = Math.floor(i * step); j < (i + 1) * step; j += 4) m = Math.max(m, Math.abs(d[j] ?? 0)); return m; });
+    return { id, name, type, blob, buffer, peaks, dur: buffer.duration };
+  }
+  const url = URL.createObjectURL(blob), img = Object.assign(new Image(), { src: url });
+  await img.decode();
+  const a: Asset = { id, name, type, blob, url, img, w: img.naturalWidth || 512, h: img.naturalHeight || 512, loop: 0 };
+  if (/gif|webp|png|avif/.test(blob.type) && 'ImageDecoder' in window) {
+    const dec = new ImageDecoder({ data: await blob.arrayBuffer(), type: blob.type });
+    await dec.tracks.ready;
+    // ponytail: every frame is held in memory, capped at 240; decode on demand if long GIFs matter
+    const n = Math.min(240, dec.tracks.selectedTrack?.frameCount ?? 1);
+    if (n > 1) {
+      await dec.completed;
+      a.frames = [];
+      for (let i = 0; i < n; i++) {
+        const { image } = await dec.decode({ frameIndex: i });
+        a.loop += (image.duration || 100000) / 1e6;
+        a.frames.push({ img: await createImageBitmap(image), end: a.loop }); image.close();
+      }
+    }
+    dec.close();
+  }
+  return a;
+}
+
+async function addAsset(file: File, type: Asset['type']) {
+  const rec: StoredAsset = { id: uid(), name: file.name, type, blob: file }, a = await decode(rec);
+  S.assets.set(a.id, a); S.project.media.push(a.id);
+  db('readwrite', s => s.put(rec, `asset:${a.id}`)).catch(() => toast('There is no room to autosave this file. Use Save copy to keep your work.'));
+  return a;
+}
+
+export async function importFiles(list: Iterable<File>, place = S.autoPlace) {
+  const files = [...list], of = (k: FileKind) => files.filter(f => kindOf(f) === k), failed = files.filter(f => !kindOf(f)).map(f => f.name);
+  const load = async (f: File, type: Asset['type']) => addAsset(f, type).catch(() => (failed.push(f.name), null));
+  S.busy = true; emit();
+  try {
+    if (of('project')[0]) return await openProject(of('project')[0]);
+    for (const f of of('audio')) {
+      const a = await load(f, 'audio');
+      if (a && place && !S.project.clips.some(c => c.type === 'audio')) insertAsset(a.id, 0);
+    }
+    for (const f of of('lyrics')) importLyrics(await f.text(), f.name);
+    const pics = (await Promise.all(of('image').map(f => load(f, 'image')))).filter(a => a !== null);
+    if (pics.length && place) placeImages(pics);
+    commit();
+  } finally { S.busy = false; emit(); }
+  if (failed.length) toast(`Could not read ${failed.join(', ')}. The format is not supported by this browser.`);
+}
+
+// Put a media pool item on the timeline, on a given track if it accepts it.
+export function insertAsset(id: string, start: number, trackId?: string) {
+  const a = S.assets.get(id);
+  if (!a) return;
+  const t = S.project.tracks.find(t => t.id === trackId && !t.locked && t.kind === (a.type === 'audio' ? 'audio' : 'visual'));
+  const c = a.type === 'audio' ? newClip('audio', { asset: id, start, dur: a.dur }) : newClip('image', { ...imageSpot(), ...styleOf(imageClips().at(-1)), asset: id, start, dur: 2 });
+  c.track = t?.id ?? trackFor(c.type, start, c.dur);
+  S.project.clips.push(c); S.sel = [c.id]; overwrite([c]);
+}
+export function removeAsset(id: string) {
+  S.project.media = S.project.media.filter(m => m !== id);
+  S.project.clips = S.project.clips.filter(c => c.type === 'text' || c.asset !== id); commit();
+}
+
+// New images take the lyric lines that have none yet, then follow on at 1.5 s each.
+export function placeImages(pics: Asset[]) {
+  const have = imageClips(), style = styleOf(have.at(-1));
+  const open = lyricClips().filter(l => !have.some(c => c.start < l.start + l.dur - 0.05 && c.start + c.dur > l.start + 0.05));
+  let t = Math.max(0, ...have.map(c => c.start + c.dur), ...open.slice(0, pics.length).map(l => l.start + l.dur));
+  const track = have[0]?.track ?? trackFor('image', 0, 1e6);
+  const made = pics.map((a, i) => {
+    const slot = open[i] ?? { start: t, dur: 1.5 };
+    if (!open[i]) t += 1.5;
+    return newClip('image', { ...imageSpot(), ...style, asset: a.id, start: slot.start, dur: slot.dur, track });
+  });
+  S.project.clips.push(...made); S.sel = [made[0].id]; commit();
+}
+
+export async function replaceImage(c: ImageClip, file: File) {
+  try { c.asset = (await addAsset(file, 'image')).id; commit(); } catch { toast(`Could not read ${file.name}.`); }
+}
+
+/* ---------- project files ---------- */
+
+export function download(blob: Blob, name: string) {
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+export const fileName = () => S.project.name.replace(/[^\p{L}\p{N}\p{M} _-]/gu, '').trim() || 'reel';
+
+const dataURL = (blob: Blob) => new Promise<string>((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result as string); r.onerror = () => no(r.error); r.readAsDataURL(blob); });
+const usedAssets = (p: Project) => new Set([...p.media, ...p.clips.flatMap(c => (c.type === 'text' ? [] : [c.asset]))]);
+
+export async function saveCopy() {
+  const used = usedAssets(S.project);
+  const assets = await Promise.all([...S.assets.values()].filter(a => used.has(a.id)).map(async ({ id, name, type, blob }) => ({ id, name, type, data: await dataURL(blob) })));
+  download(new Blob([JSON.stringify({ project: S.project, assets })], { type: 'application/json' }), `${fileName()}.reel.json`);
+}
+// Fill in settings that did not exist when a project was saved.
+const upgrade = (p: Project): Project => ({ ...newProject(), ...p, tracks: p.tracks.map(t => ({ ...newTrack(t.name, t.kind), ...t })), clips: p.clips.map(c => newClip(c.type, c)) });
+async function openProject(file: File) {
+  try {
+    const { project, assets } = JSON.parse(await file.text()) as { project: Project; assets: (StoredAsset & { data: string })[] };
+    if (!Array.isArray(project?.clips) || !Array.isArray(project.tracks) || !Array.isArray(assets)) throw new Error('not a project');
+    const recs = await Promise.all(assets.map(async (a): Promise<StoredAsset> => {
+      if (!a.data.startsWith('data:')) throw new Error('unexpected media link'); // never fetch remote addresses from a file
+      return { id: a.id, name: a.name, type: a.type, blob: await (await fetch(a.data)).blob() };
+    }));
+    const loaded = await Promise.all(recs.map(decode));
+    const next = upgrade(project);
+    await db('readwrite', s => { s.clear(); recs.forEach(r => s.put(r, `asset:${r.id}`)); return s.put(JSON.stringify(next), 'project'); });
+    S.assets = new Map(loaded.map(a => [a.id, a]));
+    reset(next); emit();
+  } catch { toast(`${file.name} is not a reel project, or it is damaged.`); }
+}
+export async function startNew() {
+  await db('readwrite', s => s.clear()).catch(() => {});
+  S.assets = new Map(); reset(newProject()); emit();
+}
+
+/* ---------- autosave (IndexedDB) ---------- */
+
+let opening: Promise<IDBDatabase> | undefined;
+const openDb = () => (opening ??= new Promise((ok, no) => {
+  const r = indexedDB.open('lyric-reel', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('kv');
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+}));
+async function db<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>) {
+  const tx = (await openDb()).transaction('kv', mode), req = fn(tx.objectStore('kv'));
+  return new Promise<T>((ok, no) => { tx.oncomplete = () => ok(req.result); tx.onerror = tx.onabort = () => no(tx.error); });
+}
+
+export async function restore() {
+  try {
+    const json: string | undefined = await db('readonly', s => s.get('project'));
+    if (!json) return;
+    const project = upgrade(JSON.parse(json)), used = usedAssets(project);
+    const keys = (await db('readonly', s => s.getAllKeys())).map(String).filter(k => k.startsWith('asset:'));
+    await Promise.all(keys.map(async k => {
+      if (!used.has(k.slice(6))) return db('readwrite', s => s.delete(k)); // removed from the pool last session
+      const rec: StoredAsset = await db('readonly', s => s.get(k));
+      S.assets.set(rec.id, await decode(rec));
+    }));
+    reset(project);
+  } catch (e) { console.error(e); toast('The last project could not be restored completely.'); }
+}
+
+/* ---------- playback ---------- */
+
+let ac: AudioContext | undefined, master: GainNode, sound: ReturnType<typeof scheduleAudio> | undefined, origin = 0, clock0 = 0, raf = 0, audioKey = '';
+// At normal speed the audio hardware is the clock. Shuttling (J and L) runs silently off the wall clock.
+const now = () => (S.rate === 1 ? ac!.currentTime - (ac!.outputLatency || 0) - origin : origin + (performance.now() - clock0) / 1000 * S.rate);
+const audioState = () => JSON.stringify([S.project.clips.filter(c => c.type === 'audio'), S.project.tracks.filter(t => t.kind === 'audio')]);
+const stopAudio = () => { sound?.stop(); sound = undefined; };
+
+function startClock(from: number) {
+  stopAudio(); audioKey = audioState();
+  if (S.rate !== 1) { origin = from; clock0 = performance.now(); return; }
+  const when = ac!.currentTime + 0.06;
+  origin = when - from;
+  sound = scheduleAudio(ac!, master, S.project, S.assets, from, when);
+}
+function resyncAudio() { if (S.playing && S.rate === 1 && audioKey !== audioState()) startClock(Math.max(0, now())); }
+const playSpan = (): [number, number] => (S.loop && S.project.range && !S.tap ? S.project.range : [0, projectEnd(S.project)]);
+
+export async function play(rate = 1) {
+  const [a, b] = playSpan();
+  if (b <= a) return toast('Add a song, images or a title first.');
+  if (!ac) { ac = new AudioContext(); master = ac.createGain(); master.connect(ac.destination); }
+  master.gain.value = S.muted ? 0 : 1;
+  cancelAnimationFrame(raf);
+  S.playing = true; S.rate = rate; emit();
+  await ac.resume();
+  if (!S.playing) return;
+  if (rate > 0 && (S.time >= b - 0.02 || S.time < a)) setTime(a);
+  startClock(S.time);
+  const frame = () => {
+    if (!S.playing) return;
+    const t = now(), end = playSpan()[1];
+    if (S.rate > 0 && t >= end) {
+      if (S.tap) return tapEnd();
+      if (S.loop) { setTime(playSpan()[0]); startClock(S.time); } else { setTime(end); return pause(); }
+    } else if (S.rate < 0 && t <= 0) { setTime(0); return pause(); }
+    else if (S.rate < 0 || t >= S.time) setTime(t);
+    raf = requestAnimationFrame(frame);
+  };
+  raf = requestAnimationFrame(frame);
+}
+export function pause() {
+  if (!S.playing) return;
+  S.playing = false; S.rate = 1; cancelAnimationFrame(raf); stopAudio();
+  setTime(toFrame(S.time)); emit();
+}
+export const togglePlay = () => (S.playing ? pause() : void play());
+export function shuttle(dir: 1 | -1) { // J and L: each press doubles the speed
+  if (S.tap) return;
+  void play(S.playing && Math.sign(S.rate) === dir ? clamp(S.rate * 2, -8, 8) : dir);
+}
+export function seek(t: number) { setTime(toFrame(t)); if (S.playing) startClock(S.time); }
+export function toggleMute() { S.muted = !S.muted; if (ac) master.gain.value = S.muted ? 0 : 1; emit(); }
+
+/* ---------- tap sync ---------- */
+
+const UNTAPPED = 1e3; // word time that keeps a word hidden until it is tapped
+export function tapStart(byWord: boolean) {
+  const lines = lyricClips();
+  if (!lines.length) return toast('Import or paste lyrics first.');
+  pause();
+  if (pending) commit();
+  const first = Math.max(0, lines.findIndex(c => S.sel.includes(c.id)));
+  S.tap = { units: lines.slice(first).flatMap(c => (byWord ? c.words.map((_, i): [string, number] => [c.id, i]) : [[c.id, 0] as [string, number]])), i: 0, byWord };
+  S.sel = [];
+  setTime(first ? Math.max(0, lines[first].start - 2) : S.project.range?.[0] ?? 0);
+  void play();
+}
+export function tapHit() {
+  if (!S.tap) return;
+  const { units, i, byWord } = S.tap, t = S.time;
+  if (!units[i]) return;
+  const [id, word] = units[i], lines = lyricClips(), k = lines.findIndex(c => c.id === id), c = lines[k];
+  if (word === 0) {
+    const shift = t - c.start, prev = i > 0 ? lines[k - 1] : null;
+    lines.slice(k).forEach(l => (l.start += shift)); // later lines keep their order until they get their own tap
+    if (prev) {
+      prev.dur = clamp(t - prev.start, 0.1, 8);
+      if (!byWord) spreadWords(prev.words, prev.dur);
+    }
+    if (byWord) c.words.forEach(w => (w.t = UNTAPPED));
+  }
+  if (byWord) { c.words[word].t = t - c.start; c.dur = Math.max(c.dur, t - c.start + 0.6); }
+  S.tap.i++;
+  if (S.tap.i >= units.length) tapEnd(); else emit();
+}
+export function tapEnd(keep = true) {
+  S.tap = null;
+  pause();
+  if (!keep) S.project = JSON.parse(hist[at]);
+  for (const c of lyricClips()) { // a line left half tapped gets its remaining words spaced out evenly
+    const n = c.words.findIndex(w => w.t >= UNTAPPED);
+    if (n <= 0) continue;
+    c.words.slice(n).forEach((w, i) => (w.t = c.words[n - 1].t + 0.3 * (i + 1)));
+    c.dur = Math.max(c.dur, c.words.at(-1)!.t + 0.5);
+  }
+  commit();
+}
+
+/* ---------- deliver ---------- */
+
+export async function startRender(o: RenderSettings, name: string) {
+  const job: RenderJob = { id: uid(), name: `${name}.mp4`, progress: 0, status: 'rendering', note: '', abort: new AbortController() };
+  S.jobs.unshift(job); pause(); emit();
+  const { signal } = job.abort, t0 = performance.now();
+  const cancelled = new Promise<never>((_, no) => signal.addEventListener('abort', () => no(signal.reason)));
+  try {
+    const blob = await Promise.race([cancelled, exportVideo(structuredClone(S.project), new Map(S.assets), o, signal, v => { job.progress = v; emit(); })]);
+    download(blob, job.name);
+    job.status = 'done'; job.progress = 1; job.note = `${(blob.size / 1e6).toFixed(1)} MB in ${((performance.now() - t0) / 1000).toFixed(1)} s. Saved to your downloads.`;
+  } catch (e) {
+    job.status = signal.aborted ? 'cancelled' : 'failed';
+    if (!signal.aborted) { console.error(e); job.note = e instanceof Error ? e.message : String(e); }
+  }
+  emit();
+}

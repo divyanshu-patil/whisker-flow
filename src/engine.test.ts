@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt } from './engine.ts';
+import { formatTimecode, parseTimecode } from './timecode.ts';
+import type { Clip } from './types.ts';
+
+// plain LRC: end of a line is the start of the next, offset tag, repeated stamps, blank line as an end marker
+let l = parseLyrics('[ti:x]\n[offset:500]\n[00:01.50][00:10.50]hello there\n[00:03.50]\n[00:12.50]bye');
+assert.deepEqual(l.map(x => [x.start, x.dur, x.words.map(w => w.w).join(' ')]), [[1, 2, 'hello there'], [10, 2, 'hello there'], [12, 3, 'bye']]);
+// word-timed LRC, including the [mm:ss:xx] variant
+l = parseLyrics('[00:01:00]<00:01.00>angel <00:01.60>baby\n[00:03.00]x');
+assert.deepEqual(l[0].words.map(w => [w.w, +w.t.toFixed(2)]), [['angel', 0], ['baby', 0.6]]);
+// srt with CRLF, commas, tags and two rows
+l = parseLyrics('1\r\n00:00:01,000 --> 00:00:02,500\r\n<i>that makes</i>\r\nme go\r\n\r\n2\r\n00:01:00,000 --> 00:01:01,000\r\nhazy');
+assert.equal(l.length, 2); assert.equal(l[0].dur, 1.5); assert.equal(l[0].words[1].br, true); assert.equal(l[1].start, 60);
+// txt fills the song and drops section headers
+l = parseLyrics('[Chorus]\none two\n\nthree', 10);
+assert.equal(l.length, 2); assert.ok(Math.abs(l[1].start + l[1].dur - 10) < 1e-9);
+
+// splitting lyrics divides the words; splitting audio keeps it continuous
+const words = () => ['a', 'b', 'c', 'd'].map((w, i) => ({ w, t: i * 0.5 }));
+const text = newClip('text', { start: 1, dur: 2, words: words() }), rest = splitClip(text, 2.2)!;
+assert.deepEqual([clipText(text), clipText(rest), rest.words[0].t], ['a b c', 'd', 0]);
+assert.ok(Math.abs(text.dur + rest.dur - 2) < 1e-9);
+const song = newClip('audio', { start: 1, dur: 10, offset: 3 }), song2 = splitClip(song, 5)!;
+assert.deepEqual([song.dur, song2.start, song2.offset, song2.dur], [4, 5, 7, 6]);
+assert.equal(splitClip(song, 99), null);
+
+// trimming stops at the ends of the audio file and never hides words
+let c: Clip = trimClip(newClip('audio', { start: 5, dur: 5, offset: 1 }), 'l', 0); assert.deepEqual([c.start, c.offset, c.dur], [4, 0, 6]);
+c = trimClip(newClip('audio', { start: 0, dur: 5, offset: 1 }), 'r', 99, 8); assert.equal(c.dur, 7);
+const short = newClip('text', { dur: 2, words: words() }); trimClip(short, 'r', 1); assert.ok(short.words.at(-1)!.t <= 0.9 + 1e-9);
+
+// editing a typo keeps word timing
+const typo = newClip('text', { dur: 2, words: words() }); setClipText(typo, 'a b X d'); assert.equal(typo.words[2].t, 1);
+
+// overwrite: a clip dropped in the middle leaves both ends, other tracks are untouched
+const bed = newClip('audio', { track: 'A', start: 0, dur: 10 }), other = newClip('audio', { track: 'B', start: 0, dur: 10 }), drop = newClip('audio', { track: 'A', start: 4, dur: 2 });
+assert.deepEqual(carve([bed, other, drop], [drop]).map(k => [k.track, k.start, k.dur, k.offset]), [['A', 0, 4, 0], ['A', 6, 4, 6], ['B', 0, 10, 0], ['A', 4, 2, 0]]);
+assert.equal(carve([newClip('image', { track: 'A', start: 4.5, dur: 1 }), drop], [drop]).length, 1);
+
+// keyframes interpolate, hold at the ends, survive a split, and leave their value when removed
+const img = newClip('image', { start: 10, dur: 4 }); setKey(img, 'x', 0, 0); setKey(img, 'x', 2, 1);
+assert.deepEqual([valueAt(img, 'x', -1), valueAt(img, 'x', 1), valueAt(img, 'x', 3)], [0, 0.5, 1]);
+const img2 = splitClip(img, 11)!; assert.equal(valueAt(img2, 'x', 0), 0.5);
+removeKey(img, 'x', 0); removeKey(img, 'x', 2); assert.deepEqual([img.x, img.keys], [1, {}]);
+
+// a clip at double speed uses twice as much source, whichever way it is cut
+const fast = newClip('audio', { start: 0, dur: 4, offset: 1, speed: 2 }), fast2 = splitClip(fast, 1)!;
+assert.deepEqual([fast2.offset, fast2.dur], [3, 3]); trimClip(fast2, 'r', 99, 10); assert.equal(fast2.dur, 3.5);
+trimClip(fast2, 'l', -5); assert.deepEqual([fast2.offset, fast2.start], [1, 0]);
+
+// beats: a decaying thump every half second
+assert.deepEqual(findBeats(Array.from({ length: 300 }, (_, i) => Math.exp(-(i % 50) / 12))), [0, 0.5, 1, 1.5, 2, 2.5]);
+
+// layout: centred, wraps, obeys manual breaks
+const o = { space: 10, lineH: 20, maxW: 100, align: 'center' as const };
+assert.deepEqual(layoutWords(tokenize('a b'), [40, 40], 2, o).pos.map(p => p.x), [-25, 25]);
+assert.equal(layoutWords(tokenize('a b c'), [40, 40, 40], 3, o).h, 40);
+assert.equal(layoutWords(tokenize('a\nb'), [10, 10], 2, o).h, 40);
+assert.equal(formatTimecode(65.5, 30), '00:01:05:15');
+assert.deepEqual([parseTimecode('512', 30), parseTimecode('00:01:05:15', 30), parseTimecode('x', 30)], [5.4, 65.5, 0]);
+console.log('ok');
