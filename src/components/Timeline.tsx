@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent, typ
 import { clamp, clipText, contentEnd, projectEnd, rate, songClips, soundOf, TRANS, trimClip } from '../engine.ts';
 import { formatTimecode } from '../timecode.ts';
 import {
-  addAdjustment, addOverlay, addTitle, addTrack, addTransition, canPaste, commit, copies, copySelected, cutOnBeats, duplicateSelected, editOne, emit, fitToBeats, gapAt, insertAsset, isLocked, isVideo, linked, markBeats, markEnd, mediaDur, moveLayer, moveTrack, onTick, overwrite, paste, pasteAttributes, pause, play, removeSelected, removeTrack,
+  addAdjustment, addOverlay, addTitle, addTrack, addTransition, canPaste, commit, copies, copySelected, cutOnBeats, duplicateSelected, editOne, emit, fitToBeats, gapAt, insertAsset, isLocked, isVideo, linked, markBeats, markEnd, mediaDur, moveLayer, moveTrack, onTick, overwrite, paste, pasteAttributes, pause, placeEnd, play, removeSelected, removeTrack,
   S, seek, select, selectAll, selected, setRange, setUi, setZoom, splitAt, splitAtPlayhead, syncToLyrics, timelineView, toast, toFrame, toggleEnabled, toggleLink, toggleMarker, trackLabel, trimGroup, useStore, zoomToFit,
 } from '../store.ts';
 import type { AudioClip, Clip, Track } from '../types.ts';
@@ -76,6 +76,17 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
     const was = S.playing, go = (ev: { clientX: number }) => { const t = Math.max(0, timeAt(ev.clientX)); seek(t + snapBy([t], [], false)); };
     if (was) pause();
     go(e); follow(go, () => { emit(); if (was) void play(); });
+  };
+
+  const dragEnd = (e: ReactPointer) => {
+    if (e.button || S.tap) return;
+    e.preventDefault(); e.stopPropagation();
+    const off = timeAt(e.clientX) - p.end!, was = p.end!;
+    follow(ev => {
+      const t = timeAt(ev.clientX) - off;
+      delete p.end; // or it would snap to itself
+      p.end = Math.max(1 / p.fps, toFrame(t + snapBy([t]))); emit();
+    }, () => { if (p.end !== was) placeEnd(p.end!); });
   };
 
   const grab = (e: ReactPointer, c: Clip) => {
@@ -221,11 +232,11 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
             <div id="ruler" onPointerDown={scrub}>
               {Array.from({ length: Math.ceil(width / pps / step) }, (_, i) => <span key={i} style={{ left: i * step * pps }}>{formatTimecode(i * step, p.fps)}</span>)}
               {p.range && <i id="range" style={{ left: p.range[0] * pps, width: (p.range[1] - p.range[0]) * pps }} />}
-              {p.end && <b id="endmark" style={{ left: p.end * pps }}>End</b>}
+              {p.end && <b id="endmark" title="Drag to change where the video ends" onPointerDown={dragEnd} style={{ left: p.end * pps }}>End</b>}
               {p.markers.map(m => <button key={m} className="mark" aria-label={`Marker at ${formatTimecode(m, p.fps)}`} style={{ left: m * pps }} onPointerDown={e => { e.stopPropagation(); seek(m); emit(); }} />)}
               <svg id="playtop" ref={top} viewBox="0 0 14 16" aria-hidden="true"><path d="M1 1h12v8l-6 6-6-6z" /></svg>
             </div></div>
-          {p.end && <div id="after" style={{ left: HEAD + p.end * pps }} />}
+          {p.end && <div id="after" style={{ left: HEAD + p.end * pps }}><i onPointerDown={dragEnd} /></div>}
           {p.tracks.map((t, i) => (
             <div key={t.id} className={`track ${t.kind} ${t.muted ? 'off' : ''} ${t.locked ? 'locked' : ''} ${t.kind === 'audio' && p.tracks[i - 1]?.kind === 'visual' ? 'split' : ''}`}>
               <div className="th" onContextMenu={e => laneMenu(e, t)}>

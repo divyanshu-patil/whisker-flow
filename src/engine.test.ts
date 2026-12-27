@@ -106,6 +106,7 @@ assert.equal(layoutWords([{ w: 'a', t: 0, br: true }, { w: 'b', t: 0, size: 3 }]
 assert.equal(formatTimecode(65.5, 30), '00:01:05:15');
 assert.deepEqual([parseTimecode('512', 30), parseTimecode('00:01:05:15', 30), parseTimecode('x', 30)], [5.4, 65.5, 0]);
 
+assert.deepEqual(lyricSlots([{ start: 1, dur: 1 }, { start: 5, dur: 2 }], 2), [{ i: 0, start: 1, dur: 4 }, { i: 1, start: 5, dur: 2 }]); // pauses are filled
 // pictures fitted to lyric lines: repeated when too few, shared when too many, always up to the last line's end
 const two = [{ start: 1, dur: 2 }, { start: 3, dur: 4 }];
 assert.deepEqual(lyricSlots(two, 1), [{ i: 0, start: 1, dur: 2 }, { i: 0, start: 3, dur: 4 }]);

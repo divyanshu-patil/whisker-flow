@@ -258,9 +258,12 @@ export function markEnd(clear = false) {
   const p = S.project, t = toFrame(S.time);
   if (clear) { delete p.end; commit(); return toast('The video ends with the last clip again.'); }
   if (t <= 0) return toast('Move the playhead to where the video should end first.');
-  p.end = t;
+  placeEnd(t); toast('The video now ends at the playhead.');
+}
+export function placeEnd(t: number) {
+  const p = S.project; p.end = t;
   if (p.range) p.range = p.range[0] > t - 0.05 ? null : [p.range[0], Math.min(p.range[1], t)];
-  commit(); toast('The video now ends at the playhead.');
+  commit();
 }
 
 /* ---------- time ---------- */
