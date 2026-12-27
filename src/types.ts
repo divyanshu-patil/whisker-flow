@@ -83,7 +83,8 @@ export interface Project {
   caption: string; // text to post with the reel
 }
 
-export interface StoredAsset { id: string; name: string; type: 'audio' | 'image' | 'video'; blob: Blob }
+export interface StoredAsset { project?: string; id: string; // project: the one it was imported into
+  name: string; type: 'audio' | 'image' | 'video'; blob: Blob }
 export interface AudioAsset extends StoredAsset { type: 'audio'; buffer: AudioBuffer; peaks: Float32Array; dur: number }
 export interface ImageAsset extends StoredAsset {
   type: 'image'; url: string; img: HTMLImageElement; w: number; h: number;

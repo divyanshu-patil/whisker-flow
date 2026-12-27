@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { beatTimes, bounds, carve, clamp, contentEnd, dragCrop, fitBox, frameSize, isActive, keyNear, linear, lyricBox, lyricSlots, newClip, parseLyrics, projectEnd, recrop, removeKey, scheduleAudio, setKey, soundOf, span, splitClip, splitWords, spreadWords, trimClip, uid, valueAt, wordBoxes } from './engine.ts';
+import { beatTimes, bounds, carve, clamp, contentEnd, dragCrop, fitBox, frameSize, isActive, keyNear, linear, lyricBox, lyricSlots, newClip, parseLyrics, projectEnd, recrop, render, removeKey, scheduleAudio, setKey, soundOf, span, splitClip, splitWords, spreadWords, trimClip, uid, valueAt, wordBoxes } from './engine.ts';
 import { NO_EFFECTS, type Amounts } from './fx.ts';
 import { exportStill, exportVideo, type RenderSettings } from './exporter.ts';
 import { NO_PICTURE, openVideo } from './video.ts';
@@ -17,6 +17,7 @@ export interface MenuItem { label: string; run: () => void; keys?: string; disab
 export interface RenderJob { id: string; name: string; progress: number; status: 'rendering' | 'done' | 'failed' | 'cancelled'; note: string; abort: AbortController; file?: File }
 interface TapState { units: [clip: string, word: number][]; i: number; byWord: boolean }
 interface State {
+  id: string | null; opening: boolean; // the open project, as in the address /project/<id>. null: the list of projects
   project: Project; assets: Assets; sel: string[]; time: number;
   playing: boolean; rate: number; loop: boolean; muted: boolean;
   tool: 'select' | 'blade'; snap: boolean; safe: boolean; // safe: show what Instagram covers
@@ -30,6 +31,7 @@ interface State {
   gap: { track: string; from: number; to: number } | null; // empty stretch of a track picked in the timeline
 }
 export const S: State = {
+  id: null, opening: false,
   project: newProject(), assets: new Map(), sel: [], time: 0, playing: false, rate: 1, loop: false, muted: false,
   tool: 'select', snap: true, safe: false, page: 'edit', pps: 90, allLyrics: true, allImages: false, autoPlace: true, retime: true,
   tap: null, menu: null, jobs: [], toast: '', busy: false,
@@ -71,7 +73,7 @@ export const toFrame = (t: number) => Math.round(t * S.project.fps) / S.project.
 /* ---------- undo ---------- */
 
 let hist = [JSON.stringify(S.project)], at = 0, pending = 0;
-const autosave = (json: string) => db('readwrite', s => s.put(json, 'project')).catch(() => toast('Autosave failed. Use Save copy to keep your work.'));
+const autosave = (json: string) => { if (S.id && !store(S.id, json)) toast('Autosave failed because the browser storage is full. Use Save copy to keep your work, then delete a project you no longer need.'); };
 
 export function commit() {
   clearTimeout(pending); pending = 0;
@@ -683,8 +685,10 @@ async function decode({ id, name, type, blob }: StoredAsset): Promise<Asset> {
   return a;
 }
 
+const LEFT = 'the project was closed meanwhile';
 async function addAsset(file: File, type: Asset['type']) {
-  const rec: StoredAsset = { id: uid(), name: file.name, type, blob: file }, a = await decode(rec);
+  const project = S.id!, rec: StoredAsset = { project, id: uid(), name: file.name, type, blob: file }, a = await decode(rec);
+  if (S.id !== project) throw new Error(LEFT);
   S.assets.set(a.id, a); S.project.media.push(a.id);
   db('readwrite', s => s.put(rec, `asset:${a.id}`)).catch(() => toast('There is no room to autosave this file. Use Save copy to keep your work.'));
   return a;
@@ -692,11 +696,13 @@ async function addAsset(file: File, type: Asset['type']) {
 
 // overlay: put them on a layer above the picture at the playhead.
 export async function importFiles(list: Iterable<File>, place = S.autoPlace, overlay = false) {
+  const project = S.id;
   const files = [...list], of = (k: FileKind) => files.filter(f => kindOf(f) === k), failed = files.filter(f => !kindOf(f)).map(f => f.name);
   const load = async (f: File, type: Asset['type']): Promise<Asset | null> => {
     try { return await addAsset(f, type); } catch (e) {
       if (type === 'video' && (e as Error).message === NO_PICTURE) return load(f, 'audio'); // a video container with only sound in it
-      console.error(e); failed.push(f.name); return null;
+      if ((e as Error).message !== LEFT) { console.error(e); failed.push(f.name); }
+      return null;
     }
   };
   S.busy = true; S.toast = ''; emit();
@@ -712,8 +718,9 @@ export async function importFiles(list: Iterable<File>, place = S.autoPlace, ove
       else if (a && place) insertAsset(a.id, a.type === 'video' ? Math.max(0, ...S.project.clips.filter(isVideo).map(c => c.start + c.dur)) : 0);
       if (a?.type === 'video' && a.lostSound) toast(`The picture of ${f.name} was imported, but this browser cannot read its sound.`);
     }
-    for (const f of of('lyrics')) importLyrics(await f.text(), f.name);
+    for (const f of of('lyrics')) { const text = await f.text(); if (S.id === project) importLyrics(text, f.name); }
     const pics = (await Promise.all(of('image').map(f => load(f, 'image')))).filter(a => a !== null), ids = pics.map(a => a.id);
+    if (S.id !== project) return;
     S.project.media = [...S.project.media.filter(id => !ids.includes(id)), ...ids]; // in the order picked, not the order they finished loading
     if (overlay) pics.forEach(a => addOverlay(a.id)); else if (pics.length && place) placeImages(pics);
     commit();
@@ -806,7 +813,8 @@ const upgrade = (p: Project): Project => ({ ...newProject(), ...p, tracks: p.tra
   if (next.type === 'text' && c.type === 'text' && !c.leave && c.out.type === 'none' && !cut) next.out = newClip('text').out; // text used to vanish at its end
   return next;
 }) });
-async function openProject(file: File) {
+// A project saved as a file becomes a new project here.
+export async function openProject(file: File) {
   try {
     const cut = new Uint8Array(await file.slice(0, 2 ** 25).arrayBuffer()).indexOf(10); // no line break: a copy from before video, media inside the JSON
     const { project, assets } = JSON.parse(await (cut < 0 ? file : file.slice(0, cut)).text()) as { project: Project; assets: (StoredAsset & { data: string; mime: string; size: number })[] };
@@ -817,19 +825,15 @@ async function openProject(file: File) {
       if (!a.data.startsWith('data:')) throw new Error('unexpected media link'); // never fetch remote addresses from a file
       return { id: a.id, name: a.name, type: a.type, blob: await (await fetch(a.data)).blob() };
     }));
-    const loaded = await Promise.all(recs.map(decode));
-    const next = upgrade(project);
-    await db('readwrite', s => { s.clear(); recs.forEach(r => s.put(r, `asset:${r.id}`)); return s.put(JSON.stringify(next), 'project'); });
-    S.assets = new Map(loaded.map(a => [a.id, a]));
-    reset(next); emit();
+    await Promise.all(recs.map(decode)); // throws if a file is damaged
+    const next = upgrade(project), id = uid();
+    for (const r of recs) await db('readwrite', s => s.put({ ...r, project: id }, `asset:${r.id}`));
+    if (!store(id, JSON.stringify(next))) return toast(FULL);
+    go(id);
   } catch { toast(`${file.name} is not a reel project, or it is damaged.`); }
 }
-export async function startNew() {
-  await db('readwrite', s => s.clear()).catch(() => {});
-  S.assets = new Map(); reset(newProject()); emit();
-}
 
-/* ---------- autosave (IndexedDB) ---------- */
+/* ---------- media files (IndexedDB, as localStorage holds only about 5 MB of text) ---------- */
 
 let opening: Promise<IDBDatabase> | undefined;
 const openDb = () => (opening ??= new Promise((ok, no) => {
@@ -842,19 +846,100 @@ async function db<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBReq
   return new Promise<T>((ok, no) => { tx.oncomplete = () => ok(req.result); tx.onerror = tx.onabort = () => no(tx.error); });
 }
 
-export async function restore() {
+/* ---------- projects (localStorage) ---------- */
+
+const KEY = 'whiskerflow:project:', THUMB = 'whiskerflow:thumb:', FULL = 'The browser storage is full. Delete a project you no longer need, then try again.';
+function store(id: string, json: string) { try { localStorage.setItem(KEY + id, `{"saved":${Date.now()},"project":${json}}`); return true; } catch { return false; } }
+function stored(id: string): { saved: number; project: Project } | null {
+  try { const s = JSON.parse(localStorage.getItem(KEY + id) ?? 'null'); return Array.isArray(s?.project?.clips) && Array.isArray(s.project.tracks) && Array.isArray(s.project.media) ? s : null; } catch { return null; }
+}
+const projectIds = () => Object.keys(localStorage).filter(k => k.startsWith(KEY)).map(k => k.slice(KEY.length));
+export const savedProjects = () => projectIds().flatMap(id => { const s = stored(id); return s ? [{ id, saved: s.saved, name: s.project.name, w: s.project.w, h: s.project.h, dur: contentEnd(s.project), thumb: localStorage.getItem(THUMB + id) }] : []; }).sort((a, b) => b.saved - a.saved);
+
+export function createProject(name: string, w: number, h: number) {
+  const id = uid();
+  if (store(id, JSON.stringify({ ...newProject(), ...(name.trim() && { name: name.trim() }), w, h }))) go(id); else toast(FULL);
+}
+export function duplicateProject(id: string) {
+  const s = stored(id), copy = uid(), thumb = localStorage.getItem(THUMB + id);
+  if (!s) return;
+  if (!store(copy, JSON.stringify({ ...s.project, name: `${s.project.name} copy` }))) return toast(FULL);
+  try { if (thumb) localStorage.setItem(THUMB + copy, thumb); } catch { /* it just has no picture */ }
+  emit();
+}
+export async function deleteProject(id: string) {
+  const s = stored(id);
+  localStorage.removeItem(KEY + id); localStorage.removeItem(THUMB + id); emit();
+  await dropUnused(id, s ? usedAssets(s.project) : []).catch(console.error);
+}
+// Delete media that came with a project and that no project uses any more.
+async function dropUnused(id: string, also: Iterable<string> = []) {
+  const all = projectIds().map(stored), extra = new Set(also);
+  if (all.some(s => !s)) return; // a project that cannot be read may still need its media
+  const used = new Set(all.flatMap(s => [...usedAssets(s!.project)]));
+  for (const k of (await db('readonly', s => s.getAllKeys())).map(String)) {
+    const a = k.slice(6);
+    if (!k.startsWith('asset:') || used.has(a)) continue;
+    const rec: StoredAsset | undefined = await db('readonly', s => s.get(k));
+    if (extra.has(a) || rec?.project === id) await db('readwrite', s => s.delete(k));
+  }
+}
+
+function keepThumb() {
+  const { w, h, clips } = S.project, first = clips.filter(c => c.type !== 'audio' && !c.off).sort(byStart)[0];
   try {
-    const json: string | undefined = await db('readonly', s => s.get('project'));
-    if (!json) return;
-    const project = upgrade(JSON.parse(json)), used = usedAssets(project);
-    const keys = (await db('readonly', s => s.getAllKeys())).map(String).filter(k => k.startsWith('asset:'));
-    await Promise.all(keys.map(async k => {
-      if (!used.has(k.slice(6))) return db('readwrite', s => s.delete(k)); // removed from the pool last session
-      const rec: StoredAsset = await db('readonly', s => s.get(k));
-      S.assets.set(rec.id, await decode(rec));
-    }));
-    reset(project);
-  } catch (e) { console.error(e); toast('The last project could not be restored completely.'); }
+    const cv = Object.assign(document.createElement('canvas'), { width: Math.round(w / 4), height: Math.round(h / 4) });
+    render(cv.getContext('2d')!, S.project, first ? first.start + first.dur / 2 : 0, S.assets);
+    localStorage.setItem(THUMB + S.id, cv.toDataURL('image/jpeg', 0.7));
+  } catch (e) { console.warn(e); } // only a picture for the list
+}
+function leave(save = true) {
+  if (S.id && save) { flush(); keepThumb(); }
+  clearTimeout(pending); pending = 0; stopAt = null;
+  Object.assign(S, { id: null, opening: false, assets: new Map(), page: 'edit', tap: null, menu: null, crop: null, words: null, pop: null, gap: null });
+  reset(newProject());
+}
+
+let going = 0;
+// Show what the address asks for.
+async function route() {
+  const id = location.pathname.match(/^\/project\/([\w-]+)\/?$/)?.[1] ?? null, turn = ++going;
+  if (id && id === S.id) return;
+  leave();
+  const s = id ? stored(id) : null;
+  if (!id || !s) {
+    if (location.pathname !== '/') { history.replaceState(null, '', '/'); toast('That project is not saved in this browser.'); }
+    return emit();
+  }
+  S.opening = true; emit();
+  await dropUnused(id).catch(console.error); // removed from the pool last time
+  const project = upgrade(s.project), assets: Assets = new Map(); let lost = 0;
+  await Promise.all([...usedAssets(project)].map(async a => {
+    try { assets.set(a, await decode(await db('readonly', s => s.get(`asset:${a}`)))); } catch (e) { console.error(e); lost++; }
+  }));
+  if (turn !== going) return;
+  Object.assign(S, { id, opening: false, assets }); reset(project); emit();
+  if (lost) toast(`${lost} media ${lost === 1 ? 'file' : 'files'} of this project could not be loaded.`);
+}
+export function go(id: string | null) { history.pushState(null, '', id ? `/project/${id}` : '/'); void route(); }
+
+export async function start() {
+  addEventListener('popstate', () => void route());
+  addEventListener('pagehide', () => { if (S.id) { flush(); keepThumb(); } });
+  addEventListener('storage', e => { // another tab saved or deleted something
+    if (!S.id) return emit();
+    if (e.key !== KEY + S.id) return;
+    if (e.newValue) return toast('This project is also open in another tab. Close one of them, or they will overwrite each other.');
+    leave(false); history.replaceState(null, '', '/'); toast('This project was deleted in another tab.');
+  });
+  try { // the one project from before there was a list
+    const old: string | undefined = await db('readonly', s => s.get('project')), id = uid();
+    if (old && store(id, old)) {
+      for (const a of usedAssets(JSON.parse(old))) { const rec: StoredAsset | undefined = await db('readonly', s => s.get(`asset:${a}`)); if (rec) await db('readwrite', s => s.put({ ...rec, project: id }, `asset:${a}`)); }
+      await db('readwrite', s => s.delete('project'));
+    }
+  } catch (e) { console.error(e); }
+  await route();
 }
 
 /* ---------- playback ---------- */

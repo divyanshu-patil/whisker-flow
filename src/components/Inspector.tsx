@@ -17,7 +17,7 @@ const LOOKS: Record<string, Partial<ImageClip['fx']>> = {
   Faded: { contrast: 80, brightness: 112, saturate: 75 }, 'Deep fried': { saturate: 300, contrast: 180, brightness: 108 }, Cool: { hue: 18, saturate: 90, brightness: 104 },
 };
 const lookValues = (k: string) => Object.entries({ ...PLAIN, ...LOOKS[k] }) as [keyof ImageClip['fx'], number][];
-const SIZES = [['1080x1920', 'Reel 9:16'], ['1080x1350', 'Portrait 4:5'], ['1080x1080', 'Square 1:1'], ['1440x1080', 'Classic 4:3'], ['1920x1080', 'Wide 16:9']] as const;
+export const SIZES = [['1080x1920', 'Reel 9:16'], ['1080x1350', 'Portrait 4:5'], ['1080x1080', 'Square 1:1'], ['1440x1080', 'Classic 4:3'], ['1920x1080', 'Wide 16:9']] as const;
 
 const TimelinePanel = ({ p }: { p: Project }) => (
   <>

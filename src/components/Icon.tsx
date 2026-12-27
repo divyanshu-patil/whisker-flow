@@ -1,4 +1,5 @@
 const PATHS = {
+  back: 'M14 5l-7 7 7 7',
   media: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z', sliders: 'M5 4v16M12 4v16M19 4v16M3 9h4M10 15h4M17 8h4',
   undo: 'M9 7L4 12l5 5M4 12h10a6 6 0 016 6', redo: 'M15 7l5 5-5 5M20 12H10a6 6 0 00-6 6',
   edit: 'M3 6h18M3 12h11M3 18h15M17 10v4', deliver: 'M12 3v11M7 10l5 5 5-5M4 20h16',

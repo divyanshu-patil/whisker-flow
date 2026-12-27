@@ -1,20 +1,20 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { canRedo, canUndo, editOne, flush, importFiles, S as state, saveCopy, select, setUi, startNew, undo, useStore } from './store.ts';
+import { canRedo, canUndo, editOne, flush, go, importFiles, S as state, saveCopy, select, setUi, undo, useStore } from './store.ts';
 import { onKeyDown } from './shortcuts.ts';
 import LeftPanel from './components/LeftPanel.tsx';
 import Viewer from './components/Viewer.tsx';
 import Inspector from './components/Inspector.tsx';
 import Timeline from './components/Timeline.tsx';
 import Deliver, { RenderQueue } from './components/Deliver.tsx';
-import Dialog from './components/Dialog.tsx';
+import Home from './components/Home.tsx';
 import ContextMenu from './components/ContextMenu.tsx';
 import WordPop from './components/WordPop.tsx';
 import ShortcutHelp from './components/ShortcutHelp.tsx';
 import Icon from './components/Icon.tsx';
 
-const App = () => {
+const Editor = () => {
   const S = useStore(), picker = useRef<HTMLInputElement>(null), overlay = useRef(false);
-  const [dialog, setDialog] = useState<'new' | 'keys' | null>(null), [dropping, setDropping] = useState(false);
+  const [dialog, setDialog] = useState<'keys' | null>(null), [dropping, setDropping] = useState(false);
   const left = S.leftOpen, [right, setRight] = useState(true), deliver = S.page === 'deliver';
 
   useEffect(() => {
@@ -41,6 +41,7 @@ const App = () => {
       onDrop={e => { if (hasFiles(e)) { e.preventDefault(); setDropping(false); void importFiles(e.dataTransfer.files); } }}>
       <header>
         <div className="row">
+          <button className="ghost" title="All projects" onClick={() => go(null)}><Icon n="back" />Projects</button>
           <button className={left ? 'tab on' : 'tab'} aria-pressed={left} onClick={() => setUi({ leftOpen: !left })}><Icon n="media" />Media pool</button>
           <button className="ghost" disabled={!canUndo()} title="Undo" onClick={() => undo()}><Icon n="undo" /></button>
           <button className="ghost" disabled={!canRedo()} title="Redo" onClick={() => undo(1)}><Icon n="redo" /></button>
@@ -48,8 +49,6 @@ const App = () => {
         </div>
         <input className="title" type="text" aria-label="Project name" value={S.project.name} onChange={e => editOne(() => (S.project.name = e.target.value))} />
         <div className="row end">
-          <button className="ghost" onClick={() => (S.project.media.length || S.project.clips.length ? setDialog('new') : void startNew())}>New</button>
-          <button className="ghost" onClick={() => pick('.reel,.json')}>Open</button>
           <button className="ghost" onClick={() => void saveCopy()} title="Save the project and all its media as one file">Save copy</button>
           <button className="ghost" onClick={() => setDialog('keys')}>Shortcuts</button>
           <button className={right ? 'tab on' : 'tab'} aria-pressed={right} onClick={() => setRight(!right)}><Icon n="sliders" />Inspector</button>
@@ -69,21 +68,20 @@ const App = () => {
 
       <input id="picker" ref={picker} type="file" multiple hidden onChange={e => void importFiles(e.target.files ?? [], undefined, overlay.current)} />
       {dialog === 'keys' && <ShortcutHelp close={() => setDialog(null)} />}
-      {dialog === 'new' && (
-        <Dialog label="Start a new project" close={() => setDialog(null)}>
-          <h2>Start a new project?</h2>
-          <p>This clears the current project from the browser. Save a copy first if you want to come back to it.</p>
-          <div className="row end">
-            <button onClick={() => setDialog(null)}>Cancel</button>
-            <button onClick={() => void saveCopy()}>Save copy</button>
-            <button className="main" onClick={() => { void startNew(); setDialog(null); }}>Start new</button>
-          </div>
-        </Dialog>
-      )}
       <ContextMenu />
       <WordPop />
-      {S.toast && <div id="toast" role="status">{S.toast}</div>}
     </div>
+  );
+};
+
+const App = () => {
+  const S = useStore();
+  useEffect(() => { document.title = S.id ? `${S.project.name} · WhiskerFlow` : 'WhiskerFlow'; });
+  return (
+    <>
+      {S.id ? <Editor key={S.id} /> : S.opening ? <p id="opening" role="status">Opening the project…</p> : <Home />}
+      {S.toast && <div id="toast" role="status">{S.toast}</div>}
+    </>
   );
 };
 
