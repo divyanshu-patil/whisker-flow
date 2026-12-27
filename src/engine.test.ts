@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt } from './engine.ts';
+import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime } from './engine.ts';
 import { formatTimecode, parseTimecode } from './timecode.ts';
 import type { Clip } from './types.ts';
 
@@ -48,6 +48,20 @@ removeKey(img, 'x', 0); removeKey(img, 'x', 2); assert.deepEqual([img.x, img.key
 const fast = newClip('audio', { start: 0, dur: 4, offset: 1, speed: 2 }), fast2 = splitClip(fast, 1)!;
 assert.deepEqual([fast2.offset, fast2.dur], [3, 3]); trimClip(fast2, 'r', 99, 10); assert.equal(fast2.dur, 3.5);
 trimClip(fast2, 'l', -5); assert.deepEqual([fast2.offset, fast2.start], [1, 0]);
+
+// video: stops at both ends of its file, and picture and sound cut together stay a pair with a new link
+const pic = newClip('image', { track: 'V', start: 5, dur: 5, offset: 1, link: 'a' }), snd = newClip('audio', { track: 'A', start: 5, dur: 5, offset: 1, link: 'a' });
+const [pic2, snd2] = [splitClip(pic, 7)!, splitClip(snd, 7)!]; assert.ok(pic2.link === snd2.link && pic2.link !== pic.link && pic.link === snd.link);
+trimClip(pic, 'l', 0, 8); assert.deepEqual([pic.start, pic.offset], [4, 0]); trimClip(pic2, 'r', 99, 8); assert.equal(pic2.dur, 5);
+// every output frame of a 30 fps clip maps to its own source frame, even when the times do not add up exactly
+const v = newClip('image', { start: 0.7, dur: 9 }); for (let i = 0; i < 270; i++) {
+  assert.equal(Math.floor(sourceTime(v, 0.7 + i / 30, 30) * 30), i);
+  for (const rate of [24, 25, 30, 60, 120]) { const at = sourceTime(v, 0.7 + i / 30, 30) * rate; assert.ok(Math.abs(at - Math.round(at)) > 0.03, `${rate} fps source, frame ${i}`); } // clear of every frame change
+}
+const none = { l: 0, t: 0, r: 0, b: 0 }, reel = { w: 1080, h: 1920 };
+assert.deepEqual([frameSize({ w: 1080, h: 1920 }, none, reel, 'fill'), frameSize({ w: 1920, h: 1080 }, none, reel, 'fill'), frameSize({ w: 1920, h: 1080 }, none, reel, 'fit')], [1920, 3414, 1080]);
+// the default lyric spot is clear of Instagram's caption, the old one was not
+assert.deepEqual([0.505, 0.7].map(y => isCovered({ x: 540, y: y * 1920, w: 920, h: 180, r: 0 }, 1080, 1920)), [false, true]);
 
 // beats: a decaying thump every half second
 assert.deepEqual(findBeats(Array.from({ length: 300 }, (_, i) => Math.exp(-(i % 50) / 12))), [0, 0.5, 1, 1.5, 2, 2.5]);

@@ -1,17 +1,17 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent as ReactPointer } from 'react';
-import { clamp, clipText, projectEnd, splitClip, trimClip, uid } from '../engine.ts';
+import { clamp, clipText, projectEnd, soundOf, trimClip } from '../engine.ts';
 import { formatTimecode } from '../timecode.ts';
 import {
-  addTitle, addTrack, canPaste, commit, copySelected, duplicateSelected, editOne, emit, insertAsset, isLocked, mediaDur, moveLayer, moveTrack, onTick, overwrite, paste, pasteAttributes, pause, play, removeSelected, removeTrack,
-  S, seek, select, selectAll, selected, setRange, setUi, setZoom, splitAtPlayhead, timelineView, toast, toFrame, toggleEnabled, toggleMarker, trackLabel, useStore, zoomToFit,
+  addTitle, addTrack, canPaste, commit, copies, copySelected, duplicateSelected, editOne, emit, insertAsset, isLocked, isVideo, linked, mediaDur, moveLayer, moveTrack, onTick, overwrite, paste, pasteAttributes, pause, play, removeSelected, removeTrack,
+  S, seek, select, selectAll, selected, setRange, setUi, setZoom, splitAt, splitAtPlayhead, timelineView, toast, toFrame, toggleEnabled, toggleLink, toggleMarker, trackLabel, trimGroup, useStore, zoomToFit,
 } from '../store.ts';
-import type { AudioAsset, AudioClip, Clip, Track } from '../types.ts';
+import type { AudioClip, Clip, Track } from '../types.ts';
 import Icon from './Icon.tsx';
 import { ASSET_TYPE } from './LeftPanel.tsx';
 
 const HEAD = 176; // track header width, also in styles.css as --head
 
-const Wave = memo(({ asset, offset, dur, width, volume }: { asset: AudioAsset; offset: number; dur: number; width: number; volume: number }) => {
+const Wave = memo(({ peaks, offset, dur, width, volume }: { peaks: Float32Array; offset: number; dur: number; width: number; volume: number }) => {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const cv = ref.current!, w = (cv.width = clamp(width, 1, 8000)), h = (cv.height = 40), g = cv.getContext('2d')!;
@@ -19,11 +19,11 @@ const Wave = memo(({ asset, offset, dur, width, volume }: { asset: AudioAsset; o
     for (let x = 0; x < w; x++) {
       const a = Math.floor((offset + x / w * dur) * 100), b = Math.max(a + 1, Math.floor((offset + (x + 1) / w * dur) * 100));
       let m = 0;
-      for (let i = a; i < b; i++) m = Math.max(m, asset.peaks[i] ?? 0);
+      for (let i = a; i < b; i++) m = Math.max(m, peaks[i] ?? 0);
       const y = Math.max(1, Math.min(1, m * volume) * h);
       g.fillRect(x, (h - y) / 2, 1, y);
     }
-  }, [asset, offset, dur, width, volume]);
+  }, [peaks, offset, dur, width, volume]);
   return <canvas ref={ref} />;
 });
 
@@ -79,27 +79,28 @@ const Timeline = () => {
     e.stopPropagation(); e.preventDefault(); (document.activeElement as HTMLElement | null)?.blur();
     if (isLocked(c)) return toast('This track is locked. Unlock it to edit its clips.');
     if (S.tool === 'blade') {
-      const t = timeAt(e.clientX), b = splitClip(c, toFrame(t + snapBy([t], [c])));
-      if (b) { p.clips.push(b); commit(); }
+      const t = timeAt(e.clientX);
+      if (splitAt(toFrame(t + snapBy([t], linked(c))), linked(c)).length) commit();
       return;
     }
-    if (e.shiftKey || e.metaKey || e.ctrlKey) return select(S.sel.includes(c.id) ? S.sel.filter(i => i !== c.id) : [...S.sel, c.id]);
+    if (e.shiftKey || e.metaKey || e.ctrlKey) return select(S.sel.includes(c.id) ? S.sel.filter(i => !linked(c).some(o => o.id === i)) : [...S.sel, c.id]);
     const wasSelected = S.sel.includes(c.id);
     if (!wasSelected) select([c.id]);
     const { edge, fade } = (e.target as HTMLElement).dataset, x0 = e.clientX, y0 = e.clientY, s0 = scroll.current!.scrollLeft;
-    const orig = new Map(selected().filter(k => !isLocked(k)).map((k): [Clip, Clip] => [k, structuredClone(k)])), me = orig.get(c)!, first = Math.min(...[...orig.values()].map(o => o.start));
+    const orig = new Map(selected().filter(k => !isLocked(k)).map((k): [Clip, Clip] => [k, structuredClone(k)])), me = orig.get(c)!, ends = edge === 'l' || edge === 'r' ? trimGroup(c, edge) : [], first = Math.min(...[...orig.values()].map(o => o.start));
     let moved = false, beyond = false;
     follow(ev => {
       const px = ev.clientX - x0 + scroll.current!.scrollLeft - s0;
       if (!moved && Math.abs(px) < 3 && Math.abs(ev.clientY - y0) < 8) return;
-      if (!moved && ev.altKey && !edge && !fade) p.clips.push(...[...orig.values()].map(o => ({ ...structuredClone(o), id: uid() }))); // Option-drag leaves a copy behind
+      if (!moved && ev.altKey && !edge && !fade) p.clips.push(...copies([...orig.values()])); // Option-drag leaves a copy behind
       moved = true;
       const d = px / S.pps;
       if (fade && c.type === 'audio' && me.type === 'audio') {
         if (fade === 'in') c.fadeIn = clamp(me.fadeIn + d, 0, c.dur - c.fadeOut); else c.fadeOut = clamp(me.fadeOut - d, 0, c.dur - c.fadeIn);
       } else if (edge === 'l' || edge === 'r') {
         const t = (edge === 'l' ? me.start : me.start + me.dur) + d;
-        Object.assign(c, trimClip(structuredClone(me), edge, t + snapBy([t], [c]), mediaDur(c)));
+        const to = t + snapBy([t], ends);
+        for (const k of ends) Object.assign(k, trimClip(structuredClone(orig.get(k)!), edge, to, mediaDur(k)));
       } else {
         const by = Math.max(-first, d + snapBy([me.start + d, me.start + me.dur + d], [...orig.keys()]));
         for (const [k, o] of orig) k.start = o.start + by;
@@ -110,7 +111,7 @@ const Timeline = () => {
         if (at(lane) >= 0 && peers.every(([, o]) => same[at(o.track) + hop]?.locked === false)) for (const [k, o] of peers) k.track = same[at(o.track) + hop].id;
         // past the outermost track: dropping here makes a new one
         const edges = lanes.current!.querySelectorAll(`.track.${kind}`), y = ev.clientY;
-        beyond = orig.size === 1 && (kind === 'visual' ? y < edges[0].getBoundingClientRect().top - 2 : y > edges[edges.length - 1].getBoundingClientRect().bottom + 2);
+        beyond = peers.length === 1 && (kind === 'visual' ? y < edges[0].getBoundingClientRect().top - 2 : y > edges[edges.length - 1].getBoundingClientRect().bottom + 2);
         setNewLayer(beyond ? kind : null);
       }
       emit();
@@ -138,6 +139,7 @@ const Timeline = () => {
       { label: 'Split at playhead', keys: 'mod+b', run: splitAtPlayhead }, null,
       { label: 'Cut', keys: 'mod+x', run: () => copySelected(true) }, { label: 'Copy', keys: 'mod+c', run: () => copySelected() },
       { label: 'Paste attributes', keys: 'alt+v', run: pasteAttributes, disabled: !canPaste() }, { label: 'Duplicate', keys: 'mod+d', run: duplicateSelected }, null,
+      { label: linked(c).length > 1 ? 'Unlink' : 'Link clips', keys: 'mod+alt+l', run: toggleLink },
       { label: 'Move up a layer', keys: 'alt+up', run: () => moveLayer(1) }, { label: 'Move down a layer', keys: 'alt+down', run: () => moveLayer(-1) }, null,
       { label: c.off ? 'Enable clip' : 'Disable clip', keys: 'd', run: toggleEnabled },
       { label: 'Delete', keys: 'backspace', run: () => removeSelected() }, { label: 'Ripple delete', keys: 'shift+backspace', run: () => removeSelected(true) }] } });
@@ -227,13 +229,13 @@ const Fades = ({ c, w }: { c: AudioClip; w: number }) => {
 };
 
 const ClipBlock = ({ c, grab, menu }: { c: Clip; grab: (e: ReactPointer, c: Clip) => void; menu: (e: MouseEvent, c: Clip) => void }) => {
-  const a = c.type === 'text' ? undefined : S.assets.get(c.asset), w = Math.max(4, c.dur * S.pps), label = c.type === 'text' ? clipText(c) : a?.name ?? 'Media missing';
+  const a = c.type === 'text' ? undefined : S.assets.get(c.asset), w = Math.max(4, c.dur * S.pps), label = c.type === 'text' ? clipText(c) : a?.name ?? 'Media missing', sound = c.type === 'audio' ? soundOf(a) : null;
   const keys = [...new Set(Object.values(c.keys).flat().map(k => k.t))].filter(t => t >= 0 && t <= c.dur);
   return (
-    <div data-clip={c.id} className={`clip ${c.type} ${S.sel.includes(c.id) ? 'sel' : ''} ${c.off ? 'off' : ''} ${c.type !== 'text' && !a ? 'missing' : ''}`} style={{ left: c.start * S.pps, width: w }} title={label}
+    <div data-clip={c.id} className={`clip ${isVideo(c) ? 'image video' : c.type} ${S.sel.includes(c.id) ? 'sel' : ''} ${c.off ? 'off' : ''} ${c.type !== 'text' && !a ? 'missing' : ''}`} style={{ left: c.start * S.pps, width: w }} title={label}
       onPointerDown={e => grab(e, c)} onContextMenu={e => menu(e, c)}>
-      {a?.type === 'image' && <img src={a.url} alt="" draggable={false} />}
-      {c.type === 'audio' && a?.type === 'audio' && <Wave asset={a} offset={c.offset} dur={c.dur * c.speed} width={Math.round(w)} volume={c.volume} />}
+      {c.type === 'image' && a && 'url' in a && <img src={a.url} alt="" draggable={false} />}
+      {sound && <Wave peaks={sound.peaks} offset={c.offset} dur={c.dur * c.speed} width={Math.round(w)} volume={c.type === 'audio' ? c.volume : 1} />}
       <span style={c.type === 'text' ? { fontFamily: `"${c.font}"` } : undefined}>{label}{c.speed !== 1 && ` ${Math.round(c.speed * 100)}%`}</span>
       {c.type === 'audio' && <Fades c={c} w={w} />}
       {keys.map(t => <i key={t} className="kf" style={{ left: t * S.pps }} />)}

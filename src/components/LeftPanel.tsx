@@ -19,7 +19,7 @@ const MediaPool = ({ pick }: { pick: Pick }) => {
         <button className="main" onClick={() => pick('')}>Import media</button>
         <label className="row small"><input type="checkbox" checked={S.autoPlace} onChange={e => setUi({ autoPlace: e.target.checked })} />Place on timeline</label>
       </div>
-      {!items.length && <p className="hint">Import a song, a lyrics file and your images. You can also drop them anywhere in this window. Transparent PNGs and GIFs work best as stickers.</p>}
+      {!items.length && <p className="hint">Import a song, a lyrics file, videos and images. You can also drop them anywhere in this window. Transparent PNGs and GIFs work best as stickers.</p>}
       <div className="pool">
         {items.map(a => (
           <div key={a.id} className="asset" draggable tabIndex={0} role="button" title={`${a.name}. Drag to the timeline, or double-click to insert at the playhead.`}
@@ -29,10 +29,11 @@ const MediaPool = ({ pick }: { pick: Pick }) => {
               e.preventDefault();
               setUi({ menu: { x: e.clientX, y: e.clientY, items: [
                 { label: 'Insert at playhead', run: () => insertAsset(a.id, S.time) },
-                { label: 'Place on next free lyric', run: () => placeImages([a]), disabled: a.type !== 'image' }, null,
+                { label: 'Place on next free lyric', run: () => placeImages([a]), disabled: a.type !== 'image' },
+                { label: 'Insert sound only', run: () => insertAsset(a.id, S.time, undefined, true), disabled: a.type !== 'video' || !a.buffer }, null,
                 { label: 'Remove from project', run: () => removeAsset(a.id) }] } });
             }}>
-            <span className="thumbbox">{a.type === 'image' ? <img src={a.url} alt="" draggable={false} /> : <Icon n="music" />}</span>
+            <span className="thumbbox">{a.type === 'audio' ? <Icon n="music" /> : <img src={a.url} alt="" draggable={false} />}{a.type === 'video' && <small>{formatTimecode(a.dur, S.project.fps).slice(3, 8)}</small>}</span>
             <span className={used.has(a.id) ? 'name used' : 'name'}>{a.name}</span>
           </div>
         ))}

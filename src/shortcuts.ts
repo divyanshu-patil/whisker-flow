@@ -1,7 +1,7 @@
 import { projectEnd } from './engine.ts';
 import {
   S, addTitle, copySelected, duplicateSelected, flush, jumpEdit, moveLayer, nudge, paste, pasteAttributes, pause, removeSelected, saveCopy, seek, select, selectAll,
-  setRange, setUi, setZoom, shuttle, splitAtPlayhead, tapEnd, tapHit, toggleEnabled, toggleMarker, togglePlay, trimToPlayhead, undo, zoomToFit,
+  setRange, setUi, setZoom, shuttle, splitAtPlayhead, tapEnd, tapHit, toggleEnabled, toggleLink, toggleMarker, togglePlay, trimToPlayhead, undo, zoomToFit,
 } from './store.ts';
 
 interface Shortcut { combos: string[]; label: string; run: () => void }
@@ -40,6 +40,7 @@ export const SHORTCUTS: Record<string, Shortcut[]> = {
     { combos: ['backspace'], label: 'Delete and leave a gap', run: () => removeSelected() },
     { combos: ['shift+backspace', 'delete'], label: 'Ripple delete', run: () => removeSelected(true) },
     { combos: ['d'], label: 'Enable or disable clip', run: toggleEnabled },
+    { combos: ['mod+alt+l'], label: 'Link or unlink clips', run: toggleLink },
     { combos: [','], label: 'Nudge one frame left', run: () => nudge(-1) },
     { combos: ['.'], label: 'Nudge one frame right', run: () => nudge(1) },
     { combos: ['alt+up'], label: 'Move up a layer', run: () => moveLayer(1) },

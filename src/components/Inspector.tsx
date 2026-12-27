@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { ANIMS, BLENDS, clipText, LOOPS, newClip, REVEALS, setClipText, spreadWords, valueAt } from '../engine.ts';
 import { nearestWeight, weightsOf } from '../fonts.ts';
-import { applyLayout, edit, editOne, isLocked, localTime, markBeats, mediaDur, normalize, onTick, read, replaceImage, selected, setSpeed, setTiming, setUi, useStore } from '../store.ts';
+import { applyLayout, edit, editOne, fitFrame, isLocked, isVideo, linked, localTime, markBeats, mediaDur, normalize, onTick, read, replaceImage, selected, setSpeed, setTiming, setUi, twins, useStore } from '../store.ts';
 import type { Animatable, AudioClip, ImageClip, Project, TextClip } from '../types.ts';
 import { Check, Choice, Color, Num, Section, TimeField } from './controls.tsx';
 import FontPicker from './FontPicker.tsx';
@@ -49,8 +49,14 @@ const toDb = (v: number) => (v <= 0.001 ? -60 : 20 * Math.log10(v)), fromDb = (v
 
 const Speed = ({ c }: { c: AudioClip | ImageClip }) => <Num label="Speed" min={25} max={400} unit="%" value={c.speed * 100} def={100} set={v => setSpeed(c, v / 100)} />;
 
+// Show or play a different part of the file without moving the clip.
+const Slip = ({ c }: { c: AudioClip | ImageClip }) => {
+  const slack = Math.max(0, mediaDur(c) - c.dur * c.speed);
+  return <Num label="Slip" min={0} max={+Math.max(slack, 0.01).toFixed(2)} step={0.05} unit=" s" value={c.offset} set={v => editOne(() => twins(c).forEach(o => (o.offset = Math.min(v, slack))))} />;
+};
+
 const AudioPanel = ({ c }: { c: AudioClip }) => {
-  const S = useStore(), b = binder(c), slack = Math.max(0, mediaDur(c) - c.dur * c.speed);
+  const S = useStore(), b = binder(c);
   return (
     <>
       <Section title="Clip volume" reset={() => { editOne(() => { delete c.keys.volume; }); b.reset('volume', 'pan', 'fadeIn', 'fadeOut')(); }}>
@@ -62,9 +68,9 @@ const AudioPanel = ({ c }: { c: AudioClip }) => {
       </Section>
       <Section title="Speed and source">
         <Speed c={c} />
-        <label className="row small"><input type="checkbox" checked={S.retime} onChange={e => setUi({ retime: e.target.checked })} />Lyrics and images follow the speed</label>
+        {!c.link && <label className="row small"><input type="checkbox" checked={S.retime} onChange={e => setUi({ retime: e.target.checked })} />Lyrics, images and videos follow the speed</label>}
         <p className="hint">Pitch changes with speed, like slowed or sped-up edits.</p>
-        <Num label="Slip" min={0} max={+Math.max(slack, 0.01).toFixed(2)} step={0.05} unit=" s" value={c.offset} set={v => editOne(() => (c.offset = Math.min(v, slack)))} />
+        <Slip c={c} />
         <button onClick={() => markBeats(c)} title="Put a marker on every strong beat, so clips snap to them">Mark beats</button>
       </Section>
       <Section title="Equalizer" reset={b.reset('low', 'mid', 'high')}>
@@ -167,7 +173,7 @@ const LookPanel = ({ c }: { c: ImageClip }) => {
       </Section>
       <Section title="Source">
         <Speed c={c} />
-        <button onClick={() => file.current!.click()}>Replace image</button>
+        {isVideo(c) ? <Slip c={c} /> : <button onClick={() => file.current!.click()}>Replace image</button>}
         <input ref={file} type="file" accept="image/*" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void replaceImage(c, f); e.target.value = ''; }} />
       </Section>
     </>
@@ -213,11 +219,12 @@ const TransformPanel = ({ c, p }: { c: TextClip | ImageClip; p: Project }) => {
     && <Num label={label} min={0} max={95} unit="%" value={c.crop[side]} def={0} set={v => editOne(() => (c.crop[side] = Math.min(v, 95 - c.crop[opposite])))} />;
   return (
     <>
-      <Section title="Transform" reset={() => { for (const k of ['x', 'y', 'size', 'rot'] as const) { editOne(() => { delete c.keys[k]; }); edit(c, k, DEFAULTS[c.type][k]); } }}>
-        <Num label={c.type === 'text' ? 'Size' : 'Zoom'} min={20} max={c.type === 'text' ? 600 : 2500} {...anim('size')} />
+      <Section title="Transform" reset={() => { for (const k of ['x', 'y', 'size', 'rot'] as const) { editOne(() => { delete c.keys[k]; }); edit(c, k, DEFAULTS[c.type][k]); } if (c.type === 'image' && isVideo(c)) fitFrame(c, 'fill'); }}>
+        <Num label={c.type === 'text' ? 'Size' : 'Zoom'} min={20} max={c.type === 'text' ? 600 : isVideo(c) ? 6000 : 2500} {...anim('size')} />
         <Num label="Position X" min={-p.w} max={p.w} {...anim('x', v => (v - 0.5) * p.w, v => v / p.w + 0.5)} />
         <Num label="Position Y" min={-p.h} max={p.h} {...anim('y', v => (0.5 - v) * p.h, v => 0.5 - v / p.h)} />
         <Num label="Rotation" min={-360} max={360} unit="°" {...anim('rot')} />
+        {c.type === 'image' && <div className="f"><span>Frame</span><div className="row wide"><button onClick={() => fitFrame(c, 'fill')} title="Cover the whole frame, cutting off what does not fit">Fill</button><button onClick={() => fitFrame(c, 'fit')} title="Show the whole picture">Fit</button></div></div>}
         {c.type === 'image' && <Check label="Flip" {...b.bool('flip')} />}
       </Section>
       {c.type === 'image' && <Section title="Cropping" open={false} reset={() => editOne(() => (c.crop = { l: 0, t: 0, r: 0, b: 0 }))}>{crop('Crop left', 'l', 'r')}{crop('Crop right', 'r', 'l')}{crop('Crop top', 't', 'b')}{crop('Crop bottom', 'b', 't')}</Section>}
@@ -229,19 +236,20 @@ const TransformPanel = ({ c, p }: { c: TextClip | ImageClip; p: Project }) => {
 const TABS = { text: ['Title', 'Animation', 'Transform'], image: ['Transform', 'Look', 'Animation'], audio: ['Audio'], none: ['Timeline'] };
 
 const Inspector = () => {
-  const S = useStore(), sel = selected(), c = sel[0], [wanted, setTab] = useState(''), [, refresh] = useReducer((n: number) => n + 1, 0);
-  const tabs = TABS[c?.type ?? 'none'], tab = tabs.includes(wanted) ? wanted : tabs[0];
+  const S = useStore(), sel = selected(), c = sel.find(o => o.id === S.sel[0]), [wanted, setTab] = useState(''), [, refresh] = useReducer((n: number) => n + 1, 0);
+  const sound = c?.type === 'image' ? linked(c).find(o => o.type === 'audio') : undefined; // a video's own audio gets a tab next to its picture
+  const tabs = [...TABS[c?.type ?? 'none'], ...(sound ? ['Audio'] : [])], tab = tabs.includes(wanted) ? wanted : tabs[0];
   const animated = !!c && Object.keys(c.keys).length > 0;
   useEffect(() => (animated ? onTick(() => { if (!S.playing) refresh(); }) : undefined), [animated]); // show the value under the playhead
 
-  const lyric = c?.type === 'text' && c.lyric, scope = lyric ? 'allLyrics' : c?.type === 'image' ? 'allImages' : null;
+  const lyric = c?.type === 'text' && c.lyric, scope = lyric ? 'allLyrics' : c?.type === 'image' && !isVideo(c) ? 'allImages' : null;
   const asset = c && c.type !== 'text' ? S.assets.get(c.asset)?.name : null;
   return (
     <aside id="right" className="panel">
       <div className="tabs" role="tablist">{tabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>{t}</button>)}</div>
       {c && (
         <div className="scope">
-          <b>{sel.length > 1 ? `${sel.length} clips selected` : lyric ? 'Lyric' : asset ?? 'Title'}</b>
+          <b>{sel.length > linked(c).length ? `${sel.length} clips selected` : lyric ? 'Lyric' : asset ?? 'Title'}</b>
           {scope && <label className="row small"><input type="checkbox" checked={S[scope]} onChange={e => setUi({ [scope]: e.target.checked })} />Apply changes to all {lyric ? 'lyrics' : 'images'}</label>}
           <fieldset className="times" disabled={isLocked(c)}>
             <TimeField label="Start" value={c.start} set={t => setTiming(c, 'start', t)} />
@@ -251,7 +259,7 @@ const Inspector = () => {
         </div>
       )}
       <fieldset className="scroll" key={`${c?.type}-${tab}`} disabled={!!c && isLocked(c)}>
-        {!c ? <TimelinePanel p={S.project} /> : c.type === 'audio' ? <AudioPanel c={c} />
+        {!c ? <TimelinePanel p={S.project} /> : c.type === 'audio' ? <AudioPanel c={c} /> : tab === 'Audio' && sound?.type === 'audio' ? <AudioPanel c={sound} />
           : tab === 'Title' && c.type === 'text' ? <TitlePanel c={c} /> : tab === 'Look' && c.type === 'image' ? <LookPanel c={c} />
             : tab === 'Animation' ? <AnimationPanel c={c} /> : <TransformPanel c={c} p={S.project} />}
       </fieldset>

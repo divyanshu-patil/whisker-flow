@@ -1,7 +1,7 @@
 // Everything that decides what a frame looks like. Preview and export both call render(),
 // so they cannot drift apart. No DOM access outside of canvas creation.
 
-import type { Animatable, AnimName, Asset, Assets, AudioClip, Blend, Clip, ClipOf, ImageAsset, ImageClip, LoopName, Pose, Project, Reveal, TextClip, VisualClip, Word } from './types.ts';
+import type { Animatable, AnimName, Asset, Assets, AudioClip, Blend, Clip, ClipOf, Frames, ImageAsset, ImageClip, LoopName, Pose, Project, Reveal, TextClip, VideoAsset, VisualClip, Word } from './types.ts';
 
 export const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 export const uid = () => Math.random().toString(36).slice(2, 10);
@@ -108,15 +108,14 @@ export function trimClip(c: Clip, edge: 'l' | 'r', time: number, mediaDur = Infi
   const end = c.start + c.dur, MIN = 0.05;
   if (edge === 'l') {
     let s = clamp(time, 0, end - MIN);
-    if (c.type === 'audio') s = Math.max(s, c.start - c.offset / c.speed);
+    if (c.type === 'audio' || mediaDur < Infinity) s = Math.max(s, c.start - c.offset / c.speed);
     const d = s - c.start;
     c.start = s; c.dur = end - s;
     c.offset = Math.max(0, c.offset + d * c.speed);
     shiftKeys(c, -d);
     if (c.type === 'text') c.words.forEach(w => (w.t = Math.max(0, w.t - d)));
   } else {
-    c.dur = Math.max(MIN, time - c.start);
-    if (c.type === 'audio') c.dur = Math.min(c.dur, (mediaDur - c.offset) / c.speed);
+    c.dur = Math.min(Math.max(MIN, time - c.start), (mediaDur - c.offset) / c.speed);
   }
   if (c.type === 'text') { // keep every word on screen for at least the tail of a shortened clip
     const last = c.words.at(-1)?.t ?? 0, max = c.dur * 0.9;
@@ -131,6 +130,7 @@ export function splitClip<C extends Clip>(c: C, time: number): C | null {
   if (cut <= 0.02 || cut >= c.dur - 0.02) return null;
   const b = structuredClone(c);
   b.id = uid(); b.start = time; b.dur = c.dur - cut; b.offset = c.offset + cut * c.speed;
+  if (c.link) b.link = `${c.link}/${time.toFixed(4)}`; // picture and sound cut at the same moment stay a pair
   c.dur = cut;
   shiftKeys(b, -cut);
   if (c.type === 'audio' && b.type === 'audio') { c.fadeOut = 0; b.fadeIn = 0; return b; }
@@ -344,8 +344,8 @@ function boxSize(c: TextClip, m: Prepared, t: number) {
 
 /* ---------- images ---------- */
 
-interface Baked { img: OffscreenCanvas; w: number; h: number; pad: number }
-const baked = new Map<string, Baked>();
+interface Baked { img: OffscreenCanvas | HTMLCanvasElement; pic?: OffscreenCanvas; w: number; h: number; pad: number }
+const baked = new Map<string, Baked>(), live = new WeakMap<object, { key: string; b: Baked }>(); // live: video, one entry per decoder canvas
 const canvas = (w: number, h: number) => new OffscreenCanvas(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
 
 function frameAt(asset: ImageAsset, t: number): [CanvasImageSource, number] {
@@ -355,23 +355,29 @@ function frameAt(asset: ImageAsset, t: number): [CanvasImageSource, number] {
 }
 
 // Crop, rounding, colour filters and the die-cut outline, cached until one of them changes.
-function bake(asset: ImageAsset, c: ImageClip, t: number): Baked {
-  const [img, fi] = frameAt(asset, t);
+function bake(asset: ImageAsset | VideoAsset, c: ImageClip, t: number, frames?: Frames): Baked | null {
+  const frame = asset.type === 'video' ? frames?.get(c.id) : undefined;
+  if (asset.type === 'video' && !frame) return null; // still decoding
+  const [img, fi] = asset.type === 'video' ? [frame!.canvas, frame!.timestamp] : frameAt(asset, t);
+  const { w: iw, h: ih } = frame ? { w: frame.canvas.width, h: frame.canvas.height } : asset;
   const key = JSON.stringify([asset.id, fi, c.crop, c.radius, c.fx, c.border, c.border.w && c.size]);
-  const hit = baked.get(key);
+  const last = frame && live.get(frame.canvas), hit = last?.key === key ? last.b : baked.get(key);
   if (hit) return hit;
-  const sx = asset.w * c.crop.l / 100, sy = asset.h * c.crop.t / 100;
-  const sw = Math.max(1, asset.w * (100 - c.crop.l - c.crop.r) / 100), sh = Math.max(1, asset.h * (100 - c.crop.t - c.crop.b) / 100);
-  const k = Math.min(1, 1600 / Math.max(sw, sh)), w = sw * k, h = sh * k;
+  if (frame && !c.border.w && !c.radius && !Object.values(c.crop).some(Boolean) && Object.values(c.fx).join() === '100,100,100,0,0,0') return { img: frame.canvas, w: iw, h: ih, pad: 0 };
+  const sx = iw * c.crop.l / 100, sy = ih * c.crop.t / 100;
+  const sw = Math.max(1, iw * (100 - c.crop.l - c.crop.r) / 100), sh = Math.max(1, ih * (100 - c.crop.t - c.crop.b) / 100);
+  const k = Math.min(1, (frame ? 3840 : 1600) / Math.max(sw, sh)), w = sw * k, h = sh * k;
   const bw = c.border.w / c.size * Math.max(w, h), pad = Math.ceil(bw) + 2;
-  const pic = canvas(w + pad * 2, h + pad * 2), p = pic.getContext('2d')!;
+  // video bakes anew for every frame, so it reuses its canvases; setting the size clears them
+  const sheet = (old?: OffscreenCanvas) => { const n = old ?? canvas(1, 1); n.width = Math.round(w + pad * 2); n.height = Math.round(h + pad * 2); return n; };
+  const pic = sheet(last?.b.pic), p = pic.getContext('2d')!;
   p.beginPath(); p.roundRect(pad, pad, w, h, c.radius / 100 * Math.min(w, h)); p.clip();
   const f = c.fx;
   p.filter = `brightness(${f.brightness}%) contrast(${f.contrast}%) saturate(${f.saturate}%) hue-rotate(${f.hue}deg) grayscale(${f.grayscale}%) sepia(${f.sepia}%)`;
   p.drawImage(img, sx, sy, sw, sh, pad, pad, w, h);
   let out = pic;
   if (bw > 0) {
-    out = canvas(pic.width, pic.height);
+    out = sheet(last && last.b.img !== last.b.pic ? last.b.img as OffscreenCanvas : undefined);
     const o = out.getContext('2d')!;
     for (let i = 0; i < 40; i++) o.drawImage(pic, Math.cos(i * Math.PI / 20) * bw, Math.sin(i * Math.PI / 20) * bw);
     o.globalCompositeOperation = 'source-in';
@@ -379,16 +385,26 @@ function bake(asset: ImageAsset, c: ImageClip, t: number): Baked {
     o.globalCompositeOperation = 'source-over';
     o.drawImage(pic, 0, 0);
   }
-  const b = { img: out, w, h, pad };
+  const b: Baked = { img: out, w, h, pad };
+  if (frame) { live.set(frame.canvas, { key, b: { ...b, pic } }); return b; }
   baked.set(key, b);
   if (baked.size > 150) baked.delete(baked.keys().next().value!);
   return b;
 }
 
-const imageSize = (asset: ImageAsset, c: ImageClip) => {
+const imageSize = (asset: { w: number; h: number }, c: Pick<ImageClip, 'crop' | 'size'>) => {
   const w = asset.w * Math.max(1, 100 - c.crop.l - c.crop.r), h = asset.h * Math.max(1, 100 - c.crop.t - c.crop.b), k = c.size / Math.max(w, h);
   return [w * k, h * k];
 };
+// Clip size that makes a picture cover the whole frame, or fit inside it.
+export function frameSize(asset: { w: number; h: number }, crop: ImageClip['crop'], p: Pick<Project, 'w' | 'h'>, mode: 'fill' | 'fit') {
+  const u = Math.min(p.w, p.h) / 1080, [w, h] = imageSize(asset, { crop, size: 1 });
+  return Math.ceil((mode === 'fill' ? Math.max : Math.min)(p.w / u / w, p.h / u / h));
+}
+
+// Place in a video file to show at project time t. Aims a little way into the output frame, so rounding never picks
+// a neighbouring source frame. Not halfway: that is exactly where a 60 fps source changes frame in a 30 fps reel.
+export const sourceTime = (c: Clip, t: number, fps: number) => c.offset + clamp(t - c.start + 0.3 / fps, 0, c.dur - 1e-3) * c.speed;
 
 /* ---------- frame ---------- */
 
@@ -417,7 +433,7 @@ const shade = (g: Ctx, px: number, from: string, to: string) => { const f = g.cr
 
 const BLUR_STEPS = 15; // 255 divides by 15 exactly, so white stays white even where float canvases are unsupported
 
-function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H: number, asset?: Asset) {
+function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H: number, asset?: Asset, frames?: Frames) {
   const u = Math.min(W, H) / 1080, local = time - c.start;
   const text = c.type === 'text' ? prepText(ctx, c, W, u) : null;
   const state = (t: number) => ({ p: place(c, t, W, H, u), units: c.type === 'text' ? textUnits(c, text!, t) : [] });
@@ -444,10 +460,13 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
         else { g.fillStyle = c.gradient ? shade(g, text!.px, n.color, c.color2) : n.color; g.fillText(n.s, 0, 0); }
         g.restore();
       }
-    } else if (asset?.type === 'image') {
-      const b = bake(asset, c, t * c.speed + c.offset), k = c.size * u / Math.max(b.w, b.h);
-      if (c.flip) g.scale(-1, 1);
-      g.drawImage(b.img, -(b.w / 2 + b.pad) * k, -(b.h / 2 + b.pad) * k, b.img.width * k, b.img.height * k);
+    } else if (asset && asset.type !== 'audio') {
+      const b = bake(asset, c, t * c.speed + c.offset, frames);
+      if (b) {
+        const k = c.size * u / Math.max(b.w, b.h);
+        if (c.flip) g.scale(-1, 1);
+        g.drawImage(b.img, -(b.w / 2 + b.pad) * k, -(b.h / 2 + b.pad) * k, b.img.width * k, b.img.height * k);
+      }
     }
     g.restore();
   };
@@ -489,13 +508,13 @@ export const isActive = (c: Clip, t: number) => t >= c.start && t < c.start + c.
 export const stack = (p: Project, t: number) => p.tracks.filter(k => k.kind === 'visual' && !k.muted).reverse()
   .flatMap(k => p.clips.filter((c): c is TextClip | ImageClip => c.type !== 'audio' && !c.off && c.track === k.id && isActive(c, t)).sort((a, b) => a.start - b.start));
 
-export function render(ctx: Ctx, p: Project, t: number, assets: Assets) {
+export function render(ctx: Ctx, p: Project, t: number, assets: Assets, frames?: Frames) {
   const { width: W, height: H } = ctx.canvas, { c1, c2, angle } = p.bg;
   const r = (angle - 90) * Math.PI / 180, L = (Math.abs(W * Math.cos(r)) + Math.abs(H * Math.sin(r))) / 2;
   const g = ctx.createLinearGradient(W / 2 - Math.cos(r) * L, H / 2 - Math.sin(r) * L, W / 2 + Math.cos(r) * L, H / 2 + Math.sin(r) * L);
   g.addColorStop(0, c1); g.addColorStop(1, c2);
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-  for (const c of stack(p, t)) drawClip(ctx, c, t, W, H, c.type === 'image' ? assets.get(c.asset) : undefined);
+  for (const c of stack(p, t)) drawClip(ctx, c, t, W, H, c.type === 'image' ? assets.get(c.asset) : undefined, frames);
 }
 
 // Resting box of a clip in canvas pixels, for selection handles and hit tests.
@@ -505,14 +524,25 @@ export function bounds(ctx: Ctx, c: TextClip | ImageClip, time: number, assets: 
   if (c.type === 'text') ({ w, h } = prepText(ctx, c, W, u).full);
   else {
     const a = assets.get(c.asset);
-    if (a?.type !== 'image') return null;
+    if (!a || a.type === 'audio') return null;
     [w, h] = imageSize(a, c).map(v => v * u);
   }
   const s = valueAt(c, 'size', t) / c.size;
   return { x: valueAt(c, 'x', t) * W, y: valueAt(c, 'y', t) * H, w: w * s, h: h * s, r: valueAt(c, 'rot', t) };
 }
 
+// What Instagram covers on a 9:16 reel, as shares of the frame: name on top, caption at the bottom, buttons down the right side.
+export const SAFE = { top: 0.14, bottom: 0.35, side: 0.06, rail: 0.21, railTop: 0.6 };
+export function isCovered(b: { x: number; y: number; w: number; h: number; r: number }, W: number, H: number) {
+  const r = b.r * Math.PI / 180, cos = Math.abs(Math.cos(r)), sin = Math.abs(Math.sin(r)), w = b.w * cos + b.h * sin, h = b.w * sin + b.h * cos;
+  const left = (b.x - w / 2) / W, right = (b.x + w / 2) / W, top = (b.y - h / 2) / H, bottom = (b.y + h / 2) / H;
+  return top < SAFE.top || bottom > 1 - SAFE.bottom || left < SAFE.side || right > 1 - SAFE.side || (bottom > SAFE.railTop && right > 1 - SAFE.rail);
+}
+
 /* ---------- audio ---------- */
+
+// The sound in a file, if it has any: a song, or a video's own audio.
+export const soundOf = (a?: Asset) => (a && a.type !== 'image' && a.buffer && a.peaks ? { buffer: a.buffer, peaks: a.peaks } : null);
 
 // A small synthetic room: decaying stereo noise, the same on every run so preview and render match.
 function room(ac: BaseAudioContext) {
@@ -532,8 +562,8 @@ export function scheduleAudio(ac: BaseAudioContext, dest: AudioNode, p: Project,
   out.connect(dest);
   let space: AudioBuffer | undefined;
   for (const c of p.clips.filter((c): c is AudioClip => c.type === 'audio' && !c.off && buses.has(c.track) && c.start + c.dur > from)) {
-    const asset = assets.get(c.asset);
-    if (asset?.type !== 'audio') continue;
+    const asset = soundOf(assets.get(c.asset));
+    if (!asset) continue;
     const skip = Math.max(0, from - c.start), at = when + Math.max(0, c.start - from), src = ac.createBufferSource(), gain = ac.createGain();
     src.buffer = asset.buffer; src.playbackRate.value = c.speed;
     let node: AudioNode = src;

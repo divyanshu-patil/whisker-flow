@@ -1,3 +1,5 @@
+import type { CanvasSink } from 'mediabunny';
+
 export type AnimName = 'none' | 'blur' | 'fade' | 'pop' | 'zoom' | 'rise' | 'whipL' | 'whipR' | 'drop' | 'bounce' | 'spin';
 export type LoopName = 'none' | 'float' | 'pulse' | 'wiggle' | 'sway' | 'jitter' | 'shake' | 'spin';
 export type Reveal = 'word' | 'letter' | 'single' | 'karaoke' | 'all';
@@ -9,7 +11,8 @@ export type Animatable = 'x' | 'y' | 'size' | 'rot' | 'opacity' | 'volume';
 export type Blend = 'source-over' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'darken' | 'lighten' | 'color-dodge' | 'difference';
 
 interface BaseClip { id: string; track: string; start: number; dur: number; off: boolean;
-  offset: number; speed: number; // where in the source the clip starts, and how fast it runs (audio and GIFs)
+  offset: number; speed: number; // where in the source the clip starts, and how fast it runs (audio, video and GIFs)
+  link?: string; // clips with the same link are selected, moved, trimmed and split together
   keys: Partial<Record<Animatable, Keyframe[]>>;
 }
 export interface VisualClip extends BaseClip {
@@ -21,7 +24,8 @@ export interface VisualClip extends BaseClip {
   border: { w: number; color: string };
 }
 export interface ImageClip extends VisualClip {
-  type: 'image'; asset: string; flip: boolean; radius: number;
+  type: 'image'; asset: string; // a picture or a video
+  flip: boolean; radius: number;
   crop: { l: number; t: number; r: number; b: number };
   fx: { brightness: number; contrast: number; saturate: number; hue: number; grayscale: number; sepia: number };
 }
@@ -47,13 +51,21 @@ export interface Project {
   media: string[]; // asset ids in the media pool
   tracks: Track[]; // top layer first
   clips: Clip[];
+  caption: string; // text to post with the reel
 }
 
-export interface StoredAsset { id: string; name: string; type: 'audio' | 'image'; blob: Blob }
+export interface StoredAsset { id: string; name: string; type: 'audio' | 'image' | 'video'; blob: Blob }
 export interface AudioAsset extends StoredAsset { type: 'audio'; buffer: AudioBuffer; peaks: Float32Array; dur: number }
 export interface ImageAsset extends StoredAsset {
   type: 'image'; url: string; img: HTMLImageElement; w: number; h: number;
   frames?: { img: ImageBitmap; end: number }[]; loop: number;
 }
-export type Asset = AudioAsset | ImageAsset;
+export interface VideoAsset extends StoredAsset {
+  type: 'video'; url: string; w: number; h: number; dur: number; // url: poster picture
+  sink: (maxSide: number) => CanvasSink; // opens a decoder
+  buffer?: AudioBuffer; peaks?: Float32Array; lostSound: boolean; // lostSound: it has sound this browser cannot decode
+}
+export type Asset = AudioAsset | ImageAsset | VideoAsset;
+// The decoded picture each video clip is showing, by clip id.
+export interface Frames { get: (clip: string) => { canvas: HTMLCanvasElement | OffscreenCanvas; timestamp: number } | undefined }
 export type Assets = Map<string, Asset>;

@@ -41,7 +41,7 @@ const App = () => {
         <input className="title" type="text" aria-label="Project name" value={S.project.name} onChange={e => editOne(() => (S.project.name = e.target.value))} />
         <div className="row end">
           <button className="ghost" onClick={() => (S.project.media.length || S.project.clips.length ? setDialog('new') : void startNew())}>New</button>
-          <button className="ghost" onClick={() => pick('.json')}>Open</button>
+          <button className="ghost" onClick={() => pick('.reel,.json')}>Open</button>
           <button className="ghost" onClick={() => void saveCopy()} title="Save the project and all its media as one file">Save copy</button>
           <button className="ghost" onClick={() => setDialog('keys')}>Shortcuts</button>
           <button className={right ? 'tab on' : 'tab'} aria-pressed={right} onClick={() => setRight(!right)}><Icon n="sliders" />Inspector</button>
