@@ -67,6 +67,8 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; } fieldset:disabled {
 #viewer { grid-area: view; background: var(--bg); display: grid; grid-template-rows: minmax(0, 1fr) 40px; min-width: 0; }
 #stage { position: relative; display: grid; place-items: center; min-height: 0; overflow: hidden; }
 #frame { position: relative; touch-action: none; box-shadow: 0 0 0 1px #000; } #frame canvas { display: block; width: 100%; height: 100%; }
+/* full screen is for watching: no selection boxes, and no dragging clips you cannot see are picked */
+#stage:fullscreen { background: #000; } #stage:fullscreen :is(#box, .word, .guide) { display: none; } #stage:fullscreen #frame { pointer-events: none; } #stage:fullscreen :is(#crop, #empty) { pointer-events: auto; }
 #box { position: absolute; left: 0; top: 0; border: 1px solid #fff; outline: 1px solid #0008; pointer-events: none; }
 #box i { position: absolute; width: 10px; height: 10px; margin: -5px; background: #fff; border: 1px solid #000a; pointer-events: auto; cursor: nwse-resize; }
 #box .nw { left: 0; top: 0; } #box .se { left: 100%; top: 100%; } #box .ne { left: 100%; top: 0; cursor: nesw-resize; } #box .sw { left: 0; top: 100%; cursor: nesw-resize; }

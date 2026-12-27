@@ -408,6 +408,12 @@ const imageSpot = () => (portrait() ? { x: 0.5, y: 0.29, size: 580 } : { x: 0.29
 export const pictureOf = (c: ImageClip) => { if (c.below) return { w: S.project.w, h: S.project.h }; const a = S.assets.get(c.asset); return a && a.type !== 'audio' ? a : null; };
 const WHOLE = { l: 0, t: 0, r: 0, b: 0 };
 export function setCrop(c: ImageClip, crop: ImageClip['crop']) { const a = pictureOf(c); if (a) editOne(() => recrop(c, a, S.project, crop, localTime(c))); }
+// Full screen preview. Esc also leaves it; the browser handles that.
+export const toggleFull = () => {
+  if (document.fullscreenElement) return void document.exitFullscreen();
+  setUi({ crop: null, pop: null });
+  document.getElementById('stage')?.requestFullscreen().catch(() => toast('The browser did not allow full screen.'));
+};
 export function toggleCrop() {
   const c = selected().find(c => c.type === 'image');
   if (S.crop || !c) { if (!S.crop) toast('Select an image or video to crop first.'); return setUi({ crop: null }); }

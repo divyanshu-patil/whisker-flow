@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { bounds, clamp, clipText, dragCrop, isActive, newClip, projectEnd, recrop, render, SAFE, stack, valueAt, wordBoxes } from '../engine.ts';
 import { ensureFonts } from '../fonts.ts';
 import { formatTimecode } from '../timecode.ts';
-import { addOverlay, commit, edit, isLocked, jumpEdit, onTick, pause, pictureOf, seek, select, selected, setCrop, setCropShape, setUi, shuttle, tapEnd, tapHit, toast, toggleCrop, toggleMute, togglePlay, useStore } from '../store.ts';
+import { addOverlay, commit, edit, isLocked, jumpEdit, onTick, pause, pictureOf, seek, select, selected, setCrop, setCropShape, setUi, shuttle, tapEnd, tapHit, toast, toggleCrop, toggleFull, toggleMute, togglePlay, useStore } from '../store.ts';
 import type { ImageClip, TextClip } from '../types.ts';
 import { VideoFrames } from '../video.ts';
 import Icon from './Icon.tsx';
@@ -66,7 +66,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
 
   useEffect(() => {
     const fit = () => {
-      const { width, height } = host.current!.getBoundingClientRect(), k = Math.min((width - 32) / p.w, (height - 32) / p.h);
+      const { width, height } = host.current!.getBoundingClientRect(), edge = document.fullscreenElement ? 0 : 32, k = Math.min((width - edge) / p.w, (height - edge) / p.h);
       setSize([Math.max(40, Math.round(p.w * k)), Math.max(40, Math.round(p.h * k))]);
     };
     const ro = new ResizeObserver(fit); ro.observe(host.current!);
@@ -207,6 +207,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
           <button className={S.crop ? 'ghost on' : 'ghost'} aria-pressed={!!S.crop} title="Crop the selected image or video with the mouse (C)" onClick={toggleCrop}><Icon n="crop" /></button>
           <button className={S.safe ? 'ghost on' : 'ghost'} aria-pressed={S.safe} aria-label="Reels safe area" title="Show what Instagram covers. This is never in the render." onClick={() => setUi({ safe: !S.safe })}><Icon n="phone" /></button>
           <button className={S.muted ? 'ghost on' : 'ghost'} aria-pressed={S.muted} aria-label="Mute preview" title="Mute the preview. Renders keep their sound." onClick={toggleMute}><Icon n={S.muted ? 'muted' : 'sound'} /></button>
+          <button className="ghost" title="Full screen (P)" onClick={toggleFull}><Icon n="full" /></button>
         </div>
         <span className="tc" title="Timeline length">{S.playing && S.rate !== 1 ? `${S.rate}x` : formatTimecode(projectEnd(p), p.fps)}</span>
       </div>
