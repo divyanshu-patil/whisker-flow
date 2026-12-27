@@ -1,9 +1,10 @@
 import { useSyncExternalStore } from 'react';
 import { beatTimes, bounds, carve, clamp, contentEnd, dragCrop, fitBox, frameSize, isActive, keyNear, linear, lyricBox, lyricSlots, newClip, parseLyrics, projectEnd, recrop, render, removeKey, scheduleAudio, setKey, soundOf, span, splitClip, splitWords, spreadWords, trimClip, uid, valueAt, wordBoxes } from './engine.ts';
+import { cutOut, findCut, type Cut } from './cutout.ts';
 import { NO_EFFECTS, type Amounts } from './fx.ts';
 import { exportStill, exportVideo, type RenderSettings } from './exporter.ts';
 import { NO_PICTURE, openVideo } from './video.ts';
-import type { Animatable, Asset, Assets, AudioClip, Clip, Ease, ImageClip, Motion, Project, StoredAsset, TextClip, Track, TrackKind, VideoAsset, VisualClip, Word } from './types.ts';
+import type { Animatable, Asset, Assets, AudioClip, Clip, CutPoint, Ease, ImageAsset, ImageClip, Motion, Project, StoredAsset, TextClip, Track, TrackKind, VideoAsset, VisualClip, Word } from './types.ts';
 
 /* The project is one mutable, JSON-safe object. Change it, then call emit() (redraw) or commit() (redraw + undo step + autosave). */
 
@@ -25,6 +26,7 @@ interface State {
   allLyrics: boolean; allImages: boolean; autoPlace: boolean; retime: boolean; // retime: lyrics and images follow a change of song speed
   tap: TapState | null; menu: { x: number; y: number; items: (MenuItem | null)[] } | null;
   jobs: RenderJob[]; toast: string; busy: boolean;
+  cut: string | null; // the clip whose cutout is being edited
   crop: string | null; cropShape: number; // the clip being cropped by mouse, and the width / height to keep (0 is free)
   words: number[] | null; pop: { x: number; y: number } | null; // words picked in the selected text, and where their popover is
   left: 'media' | 'lyrics' | 'order'; leftOpen: boolean; // the left panel's tab, and whether it shows
@@ -35,7 +37,7 @@ export const S: State = {
   project: newProject(), assets: new Map(), sel: [], time: 0, playing: false, rate: 1, loop: false, muted: false,
   tool: 'select', snap: true, safe: false, page: 'edit', pps: 90, allLyrics: true, allImages: false, autoPlace: true, retime: true,
   tap: null, menu: null, jobs: [], toast: '', busy: false,
-  crop: null, cropShape: 0, words: null, pop: null, gap: null, left: 'media', leftOpen: true,
+  cut: null, crop: null, cropShape: 0, words: null, pop: null, gap: null, left: 'media', leftOpen: true,
 };
 
 let version = 0;
@@ -45,7 +47,7 @@ const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f
 export const useStore = () => { useSyncExternalStore(subscribe, () => version); return S; };
 export const onTick = (f: () => void) => { ticks.add(f); return () => { ticks.delete(f); }; }; // playhead moved, no React render
 export const setTime = (t: number) => { S.time = Math.max(0, t); ticks.forEach(f => f()); };
-export const setUi = (patch: Partial<Pick<State, 'tool' | 'snap' | 'safe' | 'page' | 'loop' | 'menu' | 'allLyrics' | 'allImages' | 'autoPlace' | 'retime' | 'crop' | 'cropShape' | 'words' | 'pop' | 'gap' | 'left' | 'leftOpen'>>) => { Object.assign(S, patch); emit(); };
+export const setUi = (patch: Partial<Pick<State, 'tool' | 'snap' | 'safe' | 'page' | 'loop' | 'menu' | 'allLyrics' | 'allImages' | 'autoPlace' | 'retime' | 'cut' | 'crop' | 'cropShape' | 'words' | 'pop' | 'gap' | 'left' | 'leftOpen'>>) => { Object.assign(S, patch); emit(); };
 
 let toastTimer = 0;
 export function toast(msg: string) {
@@ -229,7 +231,7 @@ export function duplicateSelected() {
   const made = copies(src).map(c => ({ ...c, start: c.start + shift }));
   S.project.clips.push(...made); S.sel = made.map(c => c.id); overwrite(made);
 }
-const OWN = ['again', 'id', 'type', 'start', 'dur', 'offset', 'speed', 'off', 'track', 'asset', 'words', 'lyric', 'crop', 'flip', 'keys', 'link', 'below', 'key', 'mask'];
+const OWN = ['again', 'cut', 'id', 'type', 'start', 'dur', 'offset', 'speed', 'off', 'track', 'asset', 'words', 'lyric', 'crop', 'flip', 'keys', 'link', 'below', 'key', 'mask'];
 const styleOf = (c?: Clip): object => (c ? structuredClone(Object.fromEntries(Object.entries(c).filter(([k]) => !OWN.includes(k)))) : {});
 export function pasteAttributes() {
   const from = clipboard[0], to = editable().filter(c => c.type === from?.type);
@@ -609,7 +611,7 @@ export function syncToLyrics(kind: 'image' | 'video' | 'both') {
   const p = S.project, end = contentEnd(p), wants = (type?: string) => type === kind || (kind === 'both' && (type === 'image' || type === 'video'));
   const lines = lyricClips(), have = p.clips.filter((c): c is ImageClip => c.type === 'image' && !c.below && !isLocked(c) && wants(S.assets.get(c.asset)?.type)).sort(byStart);
   const fresh = have.filter(c => !c.again || !have.some(o => o.asset === c.asset && !o.again));
-  const used = new Set(p.clips.map(c => (c.type === 'text' ? '' : c.asset))), pool = p.media.flatMap(id => { const a = S.assets.get(id); return a && !used.has(id) && wants(a.type) ? [a] : []; });
+  const used = new Set(p.clips.map(c => (c.type === 'text' ? '' : sourceOf(c)))), pool = p.media.flatMap(id => { const a = S.assets.get(id); return a && !used.has(id) && wants(a.type) ? [a] : []; });
   if (!lines.length || !(fresh.length + pool.length)) return toast(`Add lyrics and at least one ${kind === 'both' ? 'image or video' : kind} first.`);
   const src: Clip[][] = structuredClone([...fresh.map(c => twins(c) as Clip[]), ...pool.map(a => (a.type === 'video' ? videoClips(a, end)
     : [newClip('image', { ...imageSpot(), ...styleOf(imageClips().at(-1)), asset: a.id, start: end, track: trackFor('image', end, 1) })]))]);
@@ -768,9 +770,32 @@ export function addOverlay(id: string, at = { x: 0.5, y: 0.3 }) {
   const c = newClip('image', { ...look, asset: id, start, dur, track: t.id });
   clips.push(c); S.sel = [c.id]; commit();
 }
+const sourceOf = (c: AudioClip | ImageClip) => (c.type === 'image' && c.cut ? c.cut.from : c.asset); // the item in the media pool
+
+export const canCut = (c: Clip): c is ImageClip => { if (!isPicture(c)) return false; const a = S.assets.get(sourceOf(c)); return a?.type === 'image' && !a.frames; }; // ponytail: stills only, GIFs and video would need every frame cut
+// Swap a clip's picture for its cutout. The original stays, so the points can be changed later.
+export async function applyCut(c: ImageClip, cut: Cut, auto: boolean, points: CutPoint[]) {
+  const project = S.id!, from = sourceOf(c), src = S.assets.get(from) as ImageAsset, blob = await cutOut(src, cut).convertToBlob();
+  const rec: StoredAsset = { project, id: uid(), name: src.name, type: 'image', blob }, a = await decode(rec);
+  await db('readwrite', s => s.put(rec, `asset:${a.id}`));
+  const now = S.project.clips.find(o => o.id === c.id); // undo replaces the clips
+  if (S.id !== project || now?.type !== 'image') return;
+  S.assets.set(a.id, a); now.asset = a.id; now.cut = { from, auto, points }; commit();
+}
+export async function cutAll(clips: ImageClip[]) {
+  const project = S.id, list = clips.filter(c => canCut(c) && !c.cut && !isLocked(c)); let bad = 0;
+  if (!list.length) return toast(clips.some(c => c.cut) ? 'These pictures are already cut out.' : 'Only still pictures can be cut out.');
+  for (const [i, c] of list.entries()) {
+    const say = (more = '') => { S.toast = `Cutting out ${i + 1} of ${list.length}…${more}`; clearTimeout(toastTimer); emit(); }; say();
+    try { await applyCut(c, await findCut(S.assets.get(c.asset) as ImageAsset, true, [], p => say(p < 1 ? ` Downloading the model ${Math.round(p * 100)}%` : '')), true, []); } catch (e) { console.error(e); bad++; }
+    if (S.id !== project) return toast('');
+  }
+  toast(bad ? `${bad} of ${list.length} pictures could not be cut out. The first use needs an internet connection to download the model.` : `Cut out ${list.length} ${list.length === 1 ? 'picture' : 'pictures'}.`);
+}
+export function undoCut(clips: ImageClip[]) { for (const c of clips) if (c.cut && !isLocked(c)) { c.asset = c.cut.from; delete c.cut; } commit(); }
 export function removeAsset(id: string) {
   S.project.media = S.project.media.filter(m => m !== id);
-  S.project.clips = S.project.clips.filter(c => c.type === 'text' || c.asset !== id); commit();
+  S.project.clips = S.project.clips.filter(c => c.type === 'text' || sourceOf(c) !== id); commit();
 }
 
 // New images take the lyric lines that have none yet, then follow on at 1.5 s each.
@@ -788,7 +813,7 @@ export function placeImages(pics: Asset[]) {
 }
 
 export async function replaceImage(c: ImageClip, file: File) {
-  try { c.asset = (await addAsset(file, 'image')).id; commit(); } catch { toast(`Could not read ${file.name}.`); }
+  try { c.asset = (await addAsset(file, 'image')).id; delete c.cut; commit(); } catch { toast(`Could not read ${file.name}.`); }
 }
 
 /* ---------- project files ---------- */
@@ -799,7 +824,7 @@ export function download(blob: Blob, name: string) {
 }
 export const fileName = () => S.project.name.replace(/[^\p{L}\p{N}\p{M} _-]/gu, '').trim() || 'reel';
 
-const usedAssets = (p: Project) => new Set([...p.media, ...p.clips.flatMap(c => (c.type === 'text' ? [] : [c.asset]))]);
+const usedAssets = (p: Project) => new Set([...p.media, ...p.clips.flatMap(c => (c.type === 'text' ? [] : c.type === 'image' && c.cut ? [c.asset, c.cut.from] : [c.asset]))]);
 
 // One line of JSON, then the media files end to end. Text encodings would hit the browser's string limit with video.
 export async function saveCopy() {
@@ -896,7 +921,7 @@ function keepThumb() {
 function leave(save = true) {
   if (S.id && save) { flush(); keepThumb(); }
   clearTimeout(pending); pending = 0; stopAt = null;
-  Object.assign(S, { id: null, opening: false, assets: new Map(), page: 'edit', tap: null, menu: null, crop: null, words: null, pop: null, gap: null });
+  Object.assign(S, { id: null, opening: false, assets: new Map(), page: 'edit', tap: null, menu: null, cut: null, crop: null, words: null, pop: null, gap: null });
   reset(newProject());
 }
 

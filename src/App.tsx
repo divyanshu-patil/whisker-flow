@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { canRedo, canUndo, editOne, flush, go, importFiles, S as state, saveCopy, select, setUi, undo, useStore } from './store.ts';
+import type { ImageClip } from './types.ts';
 import { onKeyDown } from './shortcuts.ts';
 import LeftPanel from './components/LeftPanel.tsx';
 import Viewer from './components/Viewer.tsx';
@@ -10,12 +11,13 @@ import Home from './components/Home.tsx';
 import ContextMenu from './components/ContextMenu.tsx';
 import WordPop from './components/WordPop.tsx';
 import ShortcutHelp from './components/ShortcutHelp.tsx';
+import CutDialog from './components/CutDialog.tsx';
 import Icon from './components/Icon.tsx';
 
 const Editor = () => {
   const S = useStore(), picker = useRef<HTMLInputElement>(null), overlay = useRef(false);
   const [dialog, setDialog] = useState<'keys' | null>(null), [dropping, setDropping] = useState(false);
-  const left = S.leftOpen, [right, setRight] = useState(true), deliver = S.page === 'deliver';
+  const left = S.leftOpen, [right, setRight] = useState(true), deliver = S.page === 'deliver', cutting = S.cut ? S.project.clips.find(c => c.id === S.cut && c.type === 'image') as ImageClip | undefined : undefined;
 
   useEffect(() => {
     // a clicked button should not swallow the next press of Space
@@ -69,6 +71,7 @@ const Editor = () => {
       <input id="picker" ref={picker} type="file" multiple hidden onChange={e => void importFiles(e.target.files ?? [], undefined, overlay.current)} />
       {dialog === 'keys' && <ShortcutHelp close={() => setDialog(null)} />}
       <ContextMenu />
+      {cutting && <CutDialog key={S.cut} c={cutting} />}
       <WordPop />
     </div>
   );

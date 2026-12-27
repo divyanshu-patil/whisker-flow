@@ -3,7 +3,7 @@ import { ANIMS, BLENDS, clipText, EASES, LOOPS, MASKS, newClip, REVEALS, setClip
 import { EFFECT_NAMES, EFFECTS } from '../fx.ts';
 import { nearestWeight, weightsOf } from '../fonts.ts';
 import { EFFECT_SETS, RAMPS, TEXT_STYLES } from '../styles.ts';
-import { applyLayout, applyStyle, copyMotion, deleteStyle, edit, editOne, editWords, fitFrame, hasCut, isLocked, isPicture, isVideo, keysHere, linked, localTime, lyricClips, markBeats, mediaDur, motions, myStyles, normalize, onTick, pickedWords, pivotTo, PLACES, placeIn, previewClip, read, replaceImage, saveStyle, select, selected, separatePicked, setCrop, setEase, setEffects, setPivot, setWordPivot, setRamp, setSpeed, setTiming, setUi, toAllLyrics, toggleCrop, transitionEverywhere, twins, useStore } from '../store.ts';
+import { applyLayout, applyStyle, canCut, copyMotion, cutAll, deleteStyle, edit, editOne, editWords, fitFrame, hasCut, isLocked, isPicture, isVideo, keysHere, linked, localTime, lyricClips, markBeats, mediaDur, motions, myStyles, normalize, onTick, pickedWords, pivotTo, PLACES, placeIn, previewClip, read, replaceImage, saveStyle, select, selected, separatePicked, setCrop, targets, undoCut, setEase, setEffects, setPivot, setWordPivot, setRamp, setSpeed, setTiming, setUi, toAllLyrics, toggleCrop, transitionEverywhere, twins, useStore } from '../store.ts';
 import type { Animatable, AudioClip, Ease, EffectName, ImageClip, Motion, Project, Shape, TextClip, VisualClip } from '../types.ts';
 import { Check, Choice, Color, Num, Section, TimeField } from './controls.tsx';
 import FontPicker from './FontPicker.tsx';
@@ -381,6 +381,11 @@ const TransformPanel = ({ c, p }: { c: TextClip | ImageClip; p: Project }) => {
         {c.type === 'image' && <div className="f"><span>Frame</span><div className="row wide"><button onClick={() => fitFrame(c, 'fill')} title="Cover the whole frame, cutting off what does not fit">Fill</button><button onClick={() => fitFrame(c, 'fit')} title="Show the whole picture">Fit</button></div></div>}
         {c.type === 'image' && !c.below && <Choice label="Place" value="" options={[['', 'Choose a place'], ...Object.keys(PLACES).map((k): [string, string] => [k, k])]} set={k => { if (k) placeIn(c, k); }} />}
         {c.type === 'image' && <div className="f"><span>Crop</span><div className="row wide"><button onClick={toggleCrop}>Crop with the mouse</button></div></div>}
+        {c.type === 'image' && canCut(c) && <div className="f"><span>Cut out</span><div className="row wide wrap">
+          <button title="Keep only the subject, on this computer" onClick={() => void cutAll(targets(c) as ImageClip[])}>Remove background</button>
+          <button title="Mark what to keep and what to remove" onClick={() => setUi({ cut: c.id })}>+ / − points</button>
+          {c.cut && <button title="Bring the background back" onClick={() => undoCut(targets(c) as ImageClip[])}>Undo cut</button>}
+        </div></div>}
         {c.type === 'image' && !c.below && <Check label="Backdrop" {...b.bool('backdrop')} />}
         {c.type === 'image' && <Check label="Flip" {...b.bool('flip')} />}
       </Section>

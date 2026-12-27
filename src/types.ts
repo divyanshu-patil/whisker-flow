@@ -45,7 +45,9 @@ export interface VisualClip extends BaseClip {
   shadow: { color: string; a: number; blur: number; x: number; y: number };
   border: { w: number; color: string };
 }
+export type CutPoint = [x: number, y: number, keep: 0 | 1]; // x and y as parts of the picture
 export interface ImageClip extends VisualClip {
+  cut?: { from: string; auto: boolean; points: CutPoint[] }; // its asset is a cutout of the picture `from`
   again?: boolean; // put here by Sync to lyrics because there were too few pictures; the next sync replaces it
   type: 'image'; asset: string; // a picture or a video
   below?: boolean; // adjustment clip: its picture is everything on the layers under it
