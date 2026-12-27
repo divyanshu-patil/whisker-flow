@@ -42,6 +42,16 @@ async function find(k: Work) {
   return enlarge(Float32Array.from(m, v => (v - low) / (top - low || 1)), 320, 320, 320, k.w, k.h);
 }
 
+// Only the area connected to x, y: a click should not touch specks elsewhere.
+function joined(m: Float32Array, side: number, x: number, y: number) {
+  const out = new Float32Array(m.length).fill(-9), todo = [Math.min(side - 1, y) * side + Math.min(side - 1, x)];
+  if (m[todo[0]] <= -1) return m; // the guess leaves out the point itself
+  while (todo.length) {
+    const i = todo.pop()!, c = i % side; if (out[i] !== -9 || m[i] <= -1) continue;
+    out[i] = Math.max(m[i], -8); if (c) todo.push(i - 1); if (c < side - 1) todo.push(i + 1); if (i >= side) todo.push(i - side); if (i + side < m.length) todo.push(i + side);
+  }
+  return out;
+}
 // What the point is on: 0 to 1 for every pixel. Points of the other kind say what it must not include.
 async function thingAt(k: Work, p: CutPoint, others: CutPoint[]) {
   const model = await segmenter(), z = 1024 / Math.max(k.w, k.h), w = Math.round(k.w * z), h = Math.round(k.h * z);
@@ -54,7 +64,7 @@ async function thingAt(k: Work, p: CutPoint, others: CutPoint[]) {
   // Three guesses, from a detail to the whole thing. Adding wants the likeliest, removing the smallest likely one.
   const best = Math.max(...score), size = maps.map(m => m.reduce((a, v) => a + +(v > 0), 0)), sure = [0, 1, 2].filter(i => score[i] > best - 0.12);
   const pick = p[2] ? score.indexOf(best) : sure.reduce((a, b) => (size[b] < size[a] ? b : a));
-  return enlarge(maps[pick], side, w / 1024 * side, h / 1024 * side, k.w, k.h).map(v => 1 / (1 + Math.exp(-v)));
+  return enlarge(joined(maps[pick], side, Math.floor(p[0] * w / 1024 * side), Math.floor(p[1] * h / 1024 * side)), side, w / 1024 * side, h / 1024 * side, k.w, k.h).map(v => 1 / (1 + Math.exp(-v)));
 }
 
 // Average over a square around each pixel.
