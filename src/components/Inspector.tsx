@@ -155,7 +155,7 @@ const WordPanel = ({ c, words }: { c: TextClip; words: number[] }) => {
         <div className="styles">{c.words.map((k, i) => <button key={i} aria-pressed={words.includes(i)} className={words.includes(i) ? 'on' : ''} onClick={() => { const next = words.includes(i) ? words.filter(j => j !== i) : [...words, i].sort((a, b) => a - b); if (next.length) setUi({ words: next }); }}>{k.w}</button>)}</div>
         <Color label="Colour" value={w.color ?? c.color} set={v => editWords(o => (o.color = v))} />
         <Num label="Size" min={20} max={600} unit="%" def={100} value={(w.size ?? 1) * 100} set={v => editWords(o => (o.size = v / 100))} />
-        <button onClick={separatePicked} title="Put these words on their own line and size the lines of this lyric to fill the lyric box">Make separate</button>
+        <button onClick={separatePicked} title="Turn these words into a lyric of their own, sized to fill the lyric box">Make separate</button>
       </Section>
       <Section title="These words in"><MotionFields label="Animation" small gap={c.reveal === 'letter'} {...on('in')} /></Section>
       <Section title="These words out"><MotionFields label="Animation" small gap {...on('out')} /></Section>

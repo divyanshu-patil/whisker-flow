@@ -15,8 +15,8 @@ const WordPop = () => {
   return (
     <div id="wordpop" ref={ref} role="dialog" aria-label="Selected words">
       <b>{words.map(i => c.words[i].w).join(' ')}</b>
-      <button className="main" title="Put these words on their own line and size the lines of this lyric to fill the lyric box" onClick={separatePicked}>Make separate</button>
-      {c.words.some(w => w.br || w.size) && <button title="Back to one line at normal size" onClick={() => joinWords(c)}>Join again</button>}
+      <button className="main" title="Turn these words into a lyric of their own, sized to fill the lyric box" onClick={separatePicked}>Make separate</button>
+      {c.words.some(w => w.br || w.size) && <button title="Back to one line at normal size" onClick={() => joinWords(c)}>Normal size</button>}
       <button aria-label="Smaller" title="Smaller" onClick={() => grow(1 / 1.15)}>A−</button><button aria-label="Larger" title="Larger" onClick={() => grow(1.15)}>A+</button>
       <input type="color" aria-label="Word colour" value={first.color ?? c.color} onChange={e => { const v = e.target.value; editWords(w => (w.color = v)); }} />
       <button className="ghost" aria-label="Close" onClick={() => setUi({ pop: null, words: null })}><Icon n="clear" /></button>

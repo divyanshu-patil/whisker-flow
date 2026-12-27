@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, motionPose, toOwn, lyricSlots, projectEnd } from './engine.ts';
+import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
 import { formatTimecode, parseTimecode } from './timecode.ts';
 import type { Clip, Project } from './types.ts';
 
@@ -107,6 +107,11 @@ assert.equal(formatTimecode(65.5, 30), '00:01:05:15');
 assert.deepEqual([parseTimecode('512', 30), parseTimecode('00:01:05:15', 30), parseTimecode('x', 30)], [5.4, 65.5, 0]);
 
 assert.deepEqual(lyricSlots([{ start: 1, dur: 1 }, { start: 5, dur: 2 }], 2), [{ i: 0, start: 1, dur: 4 }, { i: 1, start: 5, dur: 2 }]); // pauses are filled
+// words made separate become texts of their own, in time with the song
+const line = newClip('text', { start: 10, dur: 4, words: [{ w: 'a', t: 0.2 }, { w: 'b', t: 1 }, { w: 'c', t: 2 }, { w: 'd', t: 3 }] });
+assert.deepEqual(splitWords(line, [1]).map(c => [c.start, c.dur, c.words.map(w => [w.w, w.t])]), [[10, 1, [['a', 0.2]]], [11, 1, [['b', 0]]], [12, 2, [['c', 0], ['d', 1]]]]);
+assert.deepEqual(splitWords({ ...line, words: line.words.map(w => ({ ...w, t: 0 })) }, [0, 1]).map(c => [c.start, c.dur]), [[10, 2], [12, 2]]); // no times
+assert.equal(new Set(splitWords(line, [1, 2]).map(c => c.id)).size, 3); assert.equal(splitWords(line, [0, 1, 2, 3]).length, 1);
 // pictures fitted to lyric lines: repeated when too few, shared when too many, always up to the last line's end
 const two = [{ start: 1, dur: 2 }, { start: 3, dur: 4 }];
 assert.deepEqual(lyricSlots(two, 1), [{ i: 0, start: 1, dur: 2 }, { i: 0, start: 3, dur: 4 }]);

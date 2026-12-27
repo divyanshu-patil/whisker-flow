@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { beatTimes, carve, clamp, contentEnd, dragCrop, frameSize, isActive, keyNear, lyricBox, lyricSlots, newClip, parseLyrics, projectEnd, recrop, removeKey, scheduleAudio, separateWords, setKey, soundOf, span, splitClip, spreadWords, trimClip, uid, valueAt } from './engine.ts';
+import { beatTimes, carve, clamp, contentEnd, dragCrop, fitWords, frameSize, isActive, keyNear, lyricBox, lyricSlots, newClip, parseLyrics, projectEnd, recrop, removeKey, scheduleAudio, setKey, soundOf, span, splitClip, splitWords, spreadWords, trimClip, uid, valueAt } from './engine.ts';
 import { NO_EFFECTS, type Amounts } from './fx.ts';
 import { exportStill, exportVideo, type RenderSettings } from './exporter.ts';
 import { NO_PICTURE, openVideo } from './video.ts';
@@ -544,7 +544,11 @@ export function separatePicked() {
   const p = pickedWords(), { w, h } = S.project;
   if (!p?.words.length || isLocked(p.c)) return;
   const ctx = new OffscreenCanvas(w, h).getContext('2d')!;
-  separateWords(ctx, p.c, p.words, p.c.lyric ? lyricBox(ctx, S.project.clips).w : p.c.wrap * w); S.pop = null; commit();
+  const width = p.c.lyric ? lyricBox(ctx, S.project.clips).w : p.c.wrap * w, parts = splitWords(p.c, p.words);
+  parts.forEach(c => fitWords(ctx, c, width));
+  const own = parts[p.words[0] ? 1 : 0]; // the part with the picked words
+  S.project.clips = S.project.clips.flatMap(c => (c === p.c ? parts : [c]));
+  S.sel = [own.id]; S.words = null; S.pop = null; commit(); seek(own.start + own.dur * 0.7);
 }
 export function joinWords(c: TextClip) { c.words.forEach(w => { delete w.br; delete w.size; }); S.pop = null; commit(); }
 

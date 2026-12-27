@@ -70,13 +70,14 @@ const LyricsPanel = ({ pick }: { pick: Pick }) => {
         {lines.map(c => (
           <div key={c.id} className={S.sel.includes(c.id) ? 'line sel' : 'line'} onPointerDown={e => { if (!e.button) { select([c.id]); seek(c.start); } }}>
             <button className="ghost tc" title="Go to this line" onClick={() => { select([c.id]); seek(c.start); }}>{formatTimecode(c.start, S.project.fps).slice(3)}</button>
-            <input type="text" aria-label="Lyric line" value={draft?.id === c.id ? draft.text : clipText(c).replace(/\n/g, ' ')} title="Double-click a word, or select a few, to style them on their own" onFocus={() => { if (!S.sel.includes(c.id)) { select([c.id]); seek(c.start); } }} onBlur={() => setDraft(null)}
+            <textarea rows={1} aria-label="Lyric line" value={draft?.id === c.id ? draft.text : clipText(c).replace(/\n/g, ' ')} title="Double-click a word, or select a few, to style them on their own" onFocus={() => { if (!S.sel.includes(c.id)) { select([c.id]); seek(c.start); } }} onBlur={() => setDraft(null)}
+              onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.blur(); } }}
               onSelect={e => { // words touched by the text selection
                 const el = e.currentTarget, [a, b] = [el.selectionStart ?? 0, el.selectionEnd ?? 0], box = el.getBoundingClientRect();
                 let at = 0; const words = c.words.flatMap((w, i) => { const from = at; at += w.w.length + 1; return b > from && a < at - 1 ? [i] : []; });
                 if (b > a && words.length && words.length < c.words.length) setUi({ words, pop: { x: box.left + box.width / 2, y: box.top } }); else if (S.words) setUi({ words: null, pop: null });
               }}
-              onChange={e => { const text = e.target.value; setDraft({ id: c.id, text }); editOne(() => setClipText(c, text)); }} />
+              onChange={e => { const text = e.target.value.replace(/\n/g, ' '); setDraft({ id: c.id, text }); editOne(() => setClipText(c, text)); }} />
           </div>
         ))}
       </div>

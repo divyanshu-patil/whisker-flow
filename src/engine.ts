@@ -797,10 +797,24 @@ export function wordBoxes(ctx: Ctx, c: TextClip, time: number) {
   }
   return [...at].map(([i, o]) => { const x = (o.l + o.r) / 2 * s, y = (o.t + o.b) / 2 * s; return { i, x: valueAt(c, 'x', t) * W + x * Math.cos(r) - y * Math.sin(r), y: valueAt(c, 'y', t) * H + x * Math.sin(r) + y * Math.cos(r), w: (o.r - o.l) * s, h: (o.b - o.t) * s, r: rot }; });
 }
-// Put these words on a line of their own, then size every line of the clip to fill the width.
-export function separateWords(ctx: Ctx, c: TextClip, picked: number[], width: number) {
+// Cut a text so the picked words become a text of their own, each part starting when its first word is sung.
+export function splitWords(c: TextClip, picked: number[]): TextClip[] {
+  const at = c.words.flatMap((_, i) => (!i || picked.includes(i) !== picked.includes(i - 1) ? [i] : [])), n = c.words.length;
+  let from = at.map((i, k) => (k ? c.words[i].t : 0));
+  if (from.some((t, k) => (from[k + 1] ?? c.dur) - t < 0.1)) from = at.map(i => c.dur * i / n); // words without usable times share the line evenly
+  return at.map((i, k) => {
+    const b = structuredClone(c), words = b.words.slice(i, at[k + 1] ?? n), first = k ? words[0].t : 0;
+    b.start = c.start + from[k]; b.dur = (from[k + 1] ?? c.dur) - from[k];
+    b.words = words.map(w => ({ ...w, t: clamp(w.t - first, 0, b.dur * 0.9) }));
+    delete b.words.at(-1)!.br;
+    if (k) { b.id = uid(); if (b.link) b.link += `/${k}`; shiftKeys(b, -from[k]); }
+    return b;
+  });
+}
+// Size every line of a text to fill the width.
+export function fitWords(ctx: Ctx, c: TextClip, width: number) {
   const { width: W, height: H } = ctx.canvas, u = Math.min(W, H) / 1080, last = c.words.length - 1;
-  c.words.forEach((w, i) => { delete w.size; if (i < last && picked.includes(i) !== picked.includes(i + 1)) w.br = true; });
+  c.words.forEach(w => { delete w.size; });
   const m = prepText(ctx, { ...c, wrap: 99 }, W, u), lines: number[][] = [[]];
   c.words.forEach((w, i) => { lines.at(-1)!.push(i); if (w.br && i < last) lines.push([]); });
   for (const l of lines) {
