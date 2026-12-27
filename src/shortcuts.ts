@@ -76,13 +76,15 @@ export const prettyCombo = (c: string) => c.split('+').map(k => ({ mod: isMac ? 
 export function onKeyDown(e: KeyboardEvent) {
   const el = e.target as HTMLElement, key = keyName(e);
   if (S.menu && key === 'escape') return setUi({ menu: null });
+  // Space plays wherever the focus is, unless you are writing words. Enter presses the focused button.
+  const writes = el.matches('textarea, input[type=text]:not(.num, .time input, .timecode), input[type=search]');
+  if (key === 'space' && !writes && !S.tap && !e.metaKey && !e.ctrlKey && !e.altKey && !document.querySelector('dialog[open]')) { e.preventDefault(); if (!e.repeat) { flush(); if (S.menu) setUi({ menu: null }); togglePlay(); } return; }
   if (el.matches('input:not([type=range]):not([type=checkbox]):not([type=color]), textarea, select') || document.querySelector('dialog[open]')) return;
   if (S.crop && (key === 'enter' || key === 'escape')) { e.preventDefault(); return setUi({ crop: null }); }
   if (S.tap) {
     if (key === 'space' || key === 'escape') { e.preventDefault(); if (key === 'escape') tapEnd(false); else if (!e.repeat) tapHit(); }
     return;
   }
-  if (key === 'space' && el.matches('button, summary')) return; // Space presses a button reached with Tab
   if (/^(left|right|up|down|home|end)$/.test(key) && el.matches('input, .thumb')) return; // arrows belong to the focused control
   const s = byCombo.get(`${e.metaKey || e.ctrlKey ? 'mod+' : ''}${e.altKey ? 'alt+' : ''}${e.shiftKey ? 'shift+' : ''}${key}`);
   if (s) { e.preventDefault(); if (!e.repeat) flush(); s.run(); }
