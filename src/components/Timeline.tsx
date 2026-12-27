@@ -3,7 +3,7 @@ import { clamp, clipText, contentEnd, projectEnd, rate, songClips, soundOf, TRAN
 import { formatTimecode } from '../timecode.ts';
 import {
   addAdjustment, addOverlay, addTitle, addTrack, addTransition, canPaste, commit, copies, copySelected, cutOnBeats, duplicateSelected, editOne, emit, fitToBeats, gapAt, insertAsset, isLocked, isVideo, linked, markBeats, markEnd, mediaDur, moveLayer, moveTrack, onTick, overwrite, paste, pasteAttributes, pause, placeEnd, play, removeSelected, removeTrack,
-  S, seek, select, selectAll, selected, setRange, setUi, setZoom, splitAt, splitAtPlayhead, syncToLyrics, timelineView, toast, toFrame, toggleEnabled, toggleLink, toggleMarker, trackLabel, trimGroup, useStore, zoomToFit,
+  S, seek, select, selectAll, selected, setRange, setUi, setZoom, showLyric, splitAt, splitAtPlayhead, syncToLyrics, timelineView, toast, toFrame, toggleEnabled, toggleLink, toggleMarker, trackLabel, trimGroup, useStore, zoomToFit,
 } from '../store.ts';
 import type { AudioClip, Clip, Track } from '../types.ts';
 import Icon from './Icon.tsx';
@@ -149,7 +149,7 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
         setNewLayer(beyond ? kind : null);
       }
       emit();
-    }, () => { setNewLayer(null); if (beyond) c.track = addTrack(c.type === 'audio' ? 'audio' : 'visual').id; if (moved) { if (fade) commit(); else overwrite([...orig.keys()]); } else if (wasSelected && S.sel.length > 1) select([c.id]); });
+    }, () => { setNewLayer(null); if (beyond) c.track = addTrack(c.type === 'audio' ? 'audio' : 'visual').id; if (moved) { if (fade) commit(); else overwrite([...orig.keys()]); } else { if (wasSelected && S.sel.length > 1) select([c.id]); showLyric(c); } });
   };
 
   const lasso = (e: ReactPointer, track: string) => { // drag across empty timeline to select, click a gap to pick it

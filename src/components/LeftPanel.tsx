@@ -68,7 +68,7 @@ const LyricsPanel = ({ pick }: { pick: Pick }) => {
       ) : <p className="hint">LRC, SRT and VTT files keep their timing. For plain text, tap along to the song to time it.</p>}
       <div className="lines" ref={list}>
         {lines.map(c => (
-          <div key={c.id} className={S.sel.includes(c.id) ? 'line sel' : 'line'} onPointerDown={e => { if (!e.button) { select([c.id]); seek(c.start); } }}>
+          <div key={c.id} data-lyric={c.id} className={S.sel.includes(c.id) ? 'line sel' : 'line'} onPointerDown={e => { if (!e.button) { select([c.id]); seek(c.start); } }}>
             <button className="ghost tc" title="Go to this line" onClick={() => { select([c.id]); seek(c.start); }}>{formatTimecode(c.start, S.project.fps).slice(3)}</button>
             <textarea rows={1} aria-label="Lyric line" value={draft?.id === c.id ? draft.text : clipText(c).replace(/\n/g, ' ')} title="Double-click a word, or select a few, to style them on their own" onFocus={() => { if (!S.sel.includes(c.id)) { select([c.id]); seek(c.start); } }} onBlur={() => setDraft(null)}
               onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.blur(); } }}
@@ -118,11 +118,11 @@ const ImageOrder = () => {
 };
 
 const LeftPanel = ({ pick }: { pick: Pick }) => {
-  const [tab, setTab] = useState<'media' | 'lyrics' | 'order'>('media');
+  const tab = useStore().left;
   return (
     <aside id="left" className="panel">
       <div className="tabs" role="tablist">
-        {([['media', 'Media'], ['lyrics', 'Lyrics'], ['order', 'Image order']] as const).map(([k, name]) => <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{name}</button>)}
+        {([['media', 'Media'], ['lyrics', 'Lyrics'], ['order', 'Image order']] as const).map(([k, name]) => <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setUi({ left: k })}>{name}</button>)}
       </div>
       <div className="scroll pad">{tab === 'media' ? <MediaPool pick={pick} /> : tab === 'lyrics' ? <LyricsPanel pick={pick} /> : <ImageOrder />}</div>
     </aside>

@@ -15,7 +15,7 @@ import Icon from './components/Icon.tsx';
 const App = () => {
   const S = useStore(), picker = useRef<HTMLInputElement>(null), overlay = useRef(false);
   const [dialog, setDialog] = useState<'new' | 'keys' | null>(null), [dropping, setDropping] = useState(false);
-  const [left, setLeft] = useState(true), [right, setRight] = useState(true), deliver = S.page === 'deliver';
+  const left = S.leftOpen, [right, setRight] = useState(true), deliver = S.page === 'deliver';
 
   useEffect(() => {
     // a clicked button should not swallow the next press of Space
@@ -41,7 +41,7 @@ const App = () => {
       onDrop={e => { if (hasFiles(e)) { e.preventDefault(); setDropping(false); void importFiles(e.dataTransfer.files); } }}>
       <header>
         <div className="row">
-          <button className={left ? 'tab on' : 'tab'} aria-pressed={left} onClick={() => setLeft(!left)}><Icon n="media" />Media pool</button>
+          <button className={left ? 'tab on' : 'tab'} aria-pressed={left} onClick={() => setUi({ leftOpen: !left })}><Icon n="media" />Media pool</button>
           <button className="ghost" disabled={!canUndo()} title="Undo" onClick={() => undo()}><Icon n="undo" /></button>
           <button className="ghost" disabled={!canRedo()} title="Redo" onClick={() => undo(1)}><Icon n="redo" /></button>
           {S.busy && <span role="status">Importing…</span>}

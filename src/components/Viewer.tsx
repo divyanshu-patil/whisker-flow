@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { bounds, clamp, clipText, dragCrop, isActive, newClip, projectEnd, recrop, render, SAFE, stack, valueAt, wordBoxes } from '../engine.ts';
 import { ensureFonts } from '../fonts.ts';
 import { formatTimecode } from '../timecode.ts';
-import { addOverlay, commit, edit, isLocked, jumpEdit, onTick, pause, pictureOf, seek, select, selected, setCrop, setCropShape, setUi, shuttle, tapEnd, tapHit, toast, toggleCrop, toggleFull, toggleMute, togglePlay, useStore } from '../store.ts';
+import { addOverlay, commit, edit, isLocked, jumpEdit, onTick, pause, pictureOf, seek, select, selected, setCrop, setCropShape, setUi, showLyric, shuttle, tapEnd, tapHit, toast, toggleCrop, toggleFull, toggleMute, togglePlay, useStore } from '../store.ts';
 import type { ImageClip, TextClip } from '../types.ts';
 import { VideoFrames } from '../video.ts';
 import Icon from './Icon.tsx';
@@ -111,7 +111,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
         edit(clip, 'x', sx ? 0.5 : nx); edit(clip, 'y', sy ? 0.5 : ny);
       }
     };
-    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); setGuides([false, false]); commit(); };
+    const up = (ev: globalThis.PointerEvent) => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); setGuides([false, false]); commit(); if (!handle && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) showLyric(clip); };
     addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
   };
 

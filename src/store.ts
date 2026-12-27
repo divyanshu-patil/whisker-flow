@@ -26,13 +26,14 @@ interface State {
   jobs: RenderJob[]; toast: string; busy: boolean;
   crop: string | null; cropShape: number; // the clip being cropped by mouse, and the width / height to keep (0 is free)
   words: number[] | null; pop: { x: number; y: number } | null; // words picked in the selected text, and where their popover is
+  left: 'media' | 'lyrics' | 'order'; leftOpen: boolean; // the left panel's tab, and whether it shows
   gap: { track: string; from: number; to: number } | null; // empty stretch of a track picked in the timeline
 }
 export const S: State = {
   project: newProject(), assets: new Map(), sel: [], time: 0, playing: false, rate: 1, loop: false, muted: false,
   tool: 'select', snap: true, safe: false, page: 'edit', pps: 90, allLyrics: true, allImages: false, autoPlace: true, retime: true,
   tap: null, menu: null, jobs: [], toast: '', busy: false,
-  crop: null, cropShape: 0, words: null, pop: null, gap: null,
+  crop: null, cropShape: 0, words: null, pop: null, gap: null, left: 'media', leftOpen: true,
 };
 
 let version = 0;
@@ -42,7 +43,7 @@ const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f
 export const useStore = () => { useSyncExternalStore(subscribe, () => version); return S; };
 export const onTick = (f: () => void) => { ticks.add(f); return () => { ticks.delete(f); }; }; // playhead moved, no React render
 export const setTime = (t: number) => { S.time = Math.max(0, t); ticks.forEach(f => f()); };
-export const setUi = (patch: Partial<Pick<State, 'tool' | 'snap' | 'safe' | 'page' | 'loop' | 'menu' | 'allLyrics' | 'allImages' | 'autoPlace' | 'retime' | 'crop' | 'cropShape' | 'words' | 'pop' | 'gap'>>) => { Object.assign(S, patch); emit(); };
+export const setUi = (patch: Partial<Pick<State, 'tool' | 'snap' | 'safe' | 'page' | 'loop' | 'menu' | 'allLyrics' | 'allImages' | 'autoPlace' | 'retime' | 'crop' | 'cropShape' | 'words' | 'pop' | 'gap' | 'left' | 'leftOpen'>>) => { Object.assign(S, patch); emit(); };
 
 let toastTimer = 0;
 export function toast(msg: string) {
@@ -147,6 +148,16 @@ export function jumpKey(c: Clip, k: Animatable, dir: 1 | -1) {
 
 export function select(ids: string[]) {
   S.sel = [...new Set(ids.flatMap(id => { const c = S.project.clips.find(c => c.id === id); return c ? [id, ...linked(c).map(o => o.id)] : []; }))]; S.crop = S.words = S.pop = S.gap = null; emit();
+}
+// Bring a tapped lyric up in the lyrics list.
+export function showLyric(c: Clip) {
+  if (!isLyric(c)) return;
+  const show = () => {
+    if (!S.sel.includes(c.id)) return;
+    setUi({ left: 'lyrics', leftOpen: true });
+    requestAnimationFrame(() => document.querySelector(`[data-lyric="${c.id}"]`)?.scrollIntoView({ block: 'nearest' }));
+  };
+  if (S.leftOpen) show(); else setTimeout(() => { if (!S.words) show(); }, 350); // opening the panel moves the preview, so first see whether this becomes a double-click on a word
 }
 export const selectAll = () => select(S.project.clips.filter(c => !isLocked(c)).map(c => c.id));
 
