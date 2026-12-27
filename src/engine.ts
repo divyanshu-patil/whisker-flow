@@ -306,7 +306,18 @@ export function removeKey(c: Clip, k: Animatable, t: number) {
   if (!c.keys[k]!.length) { (c as unknown as Record<Animatable, number>)[k] = gone.v; delete c.keys[k]; } // the last one leaves its value behind
 }
 
-export const projectEnd = (p: Project) => p.clips.reduce((m, c) => Math.max(m, c.start + c.dur), 0);
+export const contentEnd = (p: Project) => p.clips.reduce((m, c) => Math.max(m, c.start + c.dur), 0);
+export const projectEnd = (p: Project) => p.end ?? contentEnd(p);
+
+// Which of n pictures shows when, so that each fits a lyric line. Too few start over, too many share the lines evenly.
+export function lyricSlots(lines: { start: number; dur: number }[], n: number) {
+  const slots = lines.map((l, i) => ({ start: l.start, dur: Math.min(l.dur, (lines[i + 1]?.start ?? Infinity) - l.start) })).filter(l => l.dur > 0.05);
+  return slots.flatMap(({ start, dur }, j) => {
+    if (n <= slots.length) return [{ i: j % n, start, dur }];
+    const a = Math.floor(j * n / slots.length), k = Math.floor((j + 1) * n / slots.length) - a;
+    return Array.from({ length: k }, (_, q) => ({ i: a + q, start: start + dur * q / k, dur: dur / k }));
+  });
+}
 
 /* ---------- lyrics files: .lrc (plain and word-timed), .srt, .vtt, .txt ---------- */
 

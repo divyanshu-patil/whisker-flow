@@ -4,7 +4,7 @@ import Icon from './Icon.tsx';
 import { clipText, isActive, setClipText } from '../engine.ts';
 import { formatTimecode } from '../timecode.ts';
 import {
-  addOverlay, addTitle, editOne, imageClips, importLyrics, insertAsset, lyricClips, matchImages, onTick, placeImages, removeAsset, reorderImages, seek, select, setUi, shiftLyrics, tapStart, useStore,
+  addOverlay, addTitle, editOne, imageClips, importLyrics, insertAsset, lyricClips, onTick, placeImages, removeAsset, reorderImages, seek, select, setUi, shiftLyrics, syncToLyrics, tapStart, useStore,
 } from '../store.ts';
 
 type Pick = (accept: string) => void;
@@ -99,8 +99,8 @@ const ImageOrder = () => {
   const url = (id: string) => { const a = S.assets.get(id); return a?.type === 'image' ? a.url : ''; };
   return (
     <>
-      <div className="row wrap"><button className="main" disabled={!imgs.length || !lyricClips().length} onClick={matchImages}>Match to lyrics</button></div>
-      <p className="hint">{imgs.length ? 'Drag an image to a new place in the running order. The timing of each slot stays the same. Match to lyrics gives every line one image, repeating if needed.' : 'Images on the timeline appear here in the order they play.'}</p>
+      <div className="row wrap"><button className="main" disabled={!lyricClips().length} onClick={() => syncToLyrics('image')}>Sync images to lyrics</button></div>
+      <p className="hint">{imgs.length ? 'Drag an image to a new place in the running order. The timing of each slot stays the same. Sync gives each image the length of a lyric line. Images repeat if there are too few, and share lines if there are too many.' : 'Images on the timeline appear here in the order they play.'}</p>
       <div className="strip">
         {imgs.map((c, i) => (
           <button key={c.id} draggable aria-label={`Image ${i + 1} of ${imgs.length}. Left and right arrows change the order.`}

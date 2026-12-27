@@ -1,9 +1,9 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent as ReactPointer } from 'react';
-import { clamp, clipText, projectEnd, rate, songClips, soundOf, TRANS, trimClip } from '../engine.ts';
+import { clamp, clipText, contentEnd, projectEnd, rate, songClips, soundOf, TRANS, trimClip } from '../engine.ts';
 import { formatTimecode } from '../timecode.ts';
 import {
-  addAdjustment, addOverlay, addTitle, addTrack, addTransition, canPaste, commit, copies, copySelected, cutOnBeats, duplicateSelected, editOne, emit, fitToBeats, gapAt, insertAsset, isLocked, isVideo, linked, markBeats, mediaDur, moveLayer, moveTrack, onTick, overwrite, paste, pasteAttributes, pause, play, removeSelected, removeTrack,
-  S, seek, select, selectAll, selected, setRange, setUi, setZoom, splitAt, splitAtPlayhead, timelineView, toast, toFrame, toggleEnabled, toggleLink, toggleMarker, trackLabel, trimGroup, useStore, zoomToFit,
+  addAdjustment, addOverlay, addTitle, addTrack, addTransition, canPaste, commit, copies, copySelected, cutOnBeats, duplicateSelected, editOne, emit, fitToBeats, gapAt, insertAsset, isLocked, isVideo, linked, markBeats, markEnd, mediaDur, moveLayer, moveTrack, onTick, overwrite, paste, pasteAttributes, pause, play, removeSelected, removeTrack,
+  S, seek, select, selectAll, selected, setRange, setUi, setZoom, splitAt, splitAtPlayhead, syncToLyrics, timelineView, toast, toFrame, toggleEnabled, toggleLink, toggleMarker, trackLabel, trimGroup, useStore, zoomToFit,
 } from '../store.ts';
 import type { AudioClip, Clip, Track } from '../types.ts';
 import Icon from './Icon.tsx';
@@ -41,7 +41,7 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
   useStore();
   const p = S.project, { pps } = S, [height, setHeight] = useState(330), [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null), [dropAt, setDropAt] = useState<number | null>(null), [newLayer, setNewLayer] = useState<Track['kind'] | null>(null);
   const scroll = useRef<HTMLDivElement>(null), lanes = useRef<HTMLDivElement>(null), head = useRef<HTMLDivElement>(null), top = useRef<SVGSVGElement>(null), last = useRef(pps);
-  const end = projectEnd(p), width = Math.max((end + 4) * pps, timelineView.width);
+  const end = Math.max(projectEnd(p), contentEnd(p)), width = Math.max((end + 4) * pps, timelineView.width);
 
   const tick = () => {
     const x = S.time * S.pps, el = scroll.current!, seen = el.clientWidth - HEAD;
@@ -64,7 +64,7 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
   // Smallest nudge that lands any of these times on the playhead, a marker or another clip's edge.
   const snapBy = (times: number[], skip: Clip[] = [], playhead = true) => {
     if (!S.snap) return 0;
-    const marks = [0, ...(playhead ? [S.time] : []), ...(p.range ?? []), ...p.markers, ...p.clips.filter(c => !skip.includes(c)).flatMap(c => [c.start, c.start + c.dur])];
+    const marks = [0, ...(playhead ? [S.time] : []), ...(p.range ?? []), ...(p.end ? [p.end] : []), ...p.markers, ...p.clips.filter(c => !skip.includes(c)).flatMap(c => [c.start, c.start + c.dur])];
     let best = 0, gap = 8 / S.pps;
     for (const t of times) for (const m of marks) if (Math.abs(m - t) < gap) { gap = Math.abs(m - t); best = m - t; }
     return best;
@@ -170,6 +170,11 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
       ...names.map(([n, name]) => ({ label: `Cut selected clip on ${name}`, run: () => cutOnBeats(n), disabled: !S.sel.length }))] } });
   };
 
+  const syncMenu = (e: MouseEvent) => {
+    const r = e.currentTarget.getBoundingClientRect(), none = !p.clips.some(c => c.type === 'text' && c.lyric);
+    setUi({ menu: { x: r.left, y: r.bottom + 4, items: ([['image', 'Fit images to the lyrics'], ['video', 'Fit videos to the lyrics'], ['both', 'Fit images and videos to the lyrics']] as const).map(([k, label]) => ({ label, run: () => syncToLyrics(k), disabled: none })) } });
+  };
+
   const overlayMenu = (e: MouseEvent) => {
     const r = e.currentTarget.getBoundingClientRect(), own = p.media.flatMap(id => { const a = S.assets.get(id); return a && a.type !== 'audio' ? [a] : []; }).slice(-12);
     setUi({ menu: { x: r.left, y: r.bottom + 4, items: [{ label: 'Choose a file…', run: () => pick('video/*,image/*', true) }, ...(own.length ? [null] : []), ...own.map(a => ({ label: a.name, run: () => addOverlay(a.id) }))] } });
@@ -193,6 +198,8 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
         <button className="ghost" title="Mark in (I)" onClick={() => setRange('in')}><Icon n="markIn" /></button>
         <button className="ghost" title="Mark out (O)" onClick={() => setRange('out')}><Icon n="markOut" /></button>
         {p.range && <button className="ghost" title="Clear in and out (Option or Alt X)" onClick={() => setRange('clear')}><Icon n="clear" /></button>}
+        <button className={p.end ? 'ghost text on' : 'ghost text'} title="End the video at the playhead (E). Later clips stay, but are not played or rendered." onClick={() => markEnd()}><Icon n="end" />Mark end</button>
+        {p.end && <button className="ghost" title="Clear the marked end" onClick={() => markEnd(true)}><Icon n="clear" /></button>}
         <i className="sep" />
         <button className="ghost text" title="Split at playhead" onClick={splitAtPlayhead}>Split</button>
         <button className="ghost text" title="Ripple delete: remove the selected clips or gap and close the space (Shift Backspace, or Delete)" disabled={!S.sel.length && !S.gap} onClick={() => removeSelected(true)}><Icon n="ripple" />Ripple delete</button>
@@ -200,9 +207,10 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
         <button className="ghost text" title="Add a transition at the nearest cut, or into the selected clips (Shift T)" onClick={addTransition}><Icon n="trans" />Transition</button>
         <button className="ghost text" aria-haspopup="menu" title="Lay a video or image over what is on screen at the playhead" onClick={overlayMenu}><Icon n="overlay" />Overlay</button>
         <button className="ghost text" aria-haspopup="menu" title="Mark, fit and cut to the beat of the song" onClick={beatMenu}><Icon n="music" />Beats</button>
+        <button className="ghost text" aria-haspopup="menu" title="Give each image or video the length of a lyric line, up to the last line" onClick={syncMenu}><Icon n="title" />Sync to lyrics</button>
         <button className="ghost text" title="Add an adjustment clip: its looks and effects change every layer under it" onClick={addAdjustment}><Icon n="sliders" />Adjustment</button>
-        <button className="ghost text" onClick={add('visual')}>Add video track</button>
-        <button className="ghost text" onClick={add('audio')}>Add audio track</button>
+        <button className="ghost text" title="Add video track" onClick={add('visual')}>+ Video</button>
+        <button className="ghost text" title="Add audio track" onClick={add('audio')}>+ Audio</button>
         <span className="grow" />
         <button className="ghost" title="Zoom to fit (Shift Z)" onClick={zoomToFit}><Icon n="fit" /></button>
         <input type="range" aria-label="Timeline zoom" min={Math.log(3)} max={Math.log(600)} step={0.01} value={Math.log(pps)} onChange={e => setZoom(Math.exp(+e.target.value))} />
@@ -213,9 +221,11 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
             <div id="ruler" onPointerDown={scrub}>
               {Array.from({ length: Math.ceil(width / pps / step) }, (_, i) => <span key={i} style={{ left: i * step * pps }}>{formatTimecode(i * step, p.fps)}</span>)}
               {p.range && <i id="range" style={{ left: p.range[0] * pps, width: (p.range[1] - p.range[0]) * pps }} />}
+              {p.end && <b id="endmark" style={{ left: p.end * pps }}>End</b>}
               {p.markers.map(m => <button key={m} className="mark" aria-label={`Marker at ${formatTimecode(m, p.fps)}`} style={{ left: m * pps }} onPointerDown={e => { e.stopPropagation(); seek(m); emit(); }} />)}
               <svg id="playtop" ref={top} viewBox="0 0 14 16" aria-hidden="true"><path d="M1 1h12v8l-6 6-6-6z" /></svg>
             </div></div>
+          {p.end && <div id="after" style={{ left: HEAD + p.end * pps }} />}
           {p.tracks.map((t, i) => (
             <div key={t.id} className={`track ${t.kind} ${t.muted ? 'off' : ''} ${t.locked ? 'locked' : ''} ${t.kind === 'audio' && p.tracks[i - 1]?.kind === 'visual' ? 'split' : ''}`}>
               <div className="th" onContextMenu={e => laneMenu(e, t)}>

@@ -43,6 +43,7 @@ export interface VisualClip extends BaseClip {
   border: { w: number; color: string };
 }
 export interface ImageClip extends VisualClip {
+  again?: boolean; // put here by Sync to lyrics because there were too few pictures; the next sync replaces it
   type: 'image'; asset: string; // a picture or a video
   below?: boolean; // adjustment clip: its picture is everything on the layers under it
   backdrop: boolean; // fill the frame behind it with a blurred copy
@@ -72,6 +73,7 @@ export interface Project {
   v: 1; name: string; w: number; h: number; fps: number;
   bg: { c1: string; c2: string; angle: number };
   range: [number, number] | null; markers: number[];
+  end?: number; // where the video ends, if marked by hand. Otherwise it ends with the last clip
   media: string[]; // asset ids in the media pool
   tracks: Track[]; // top layer first
   clips: Clip[];

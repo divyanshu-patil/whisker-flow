@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, motionPose, toOwn } from './engine.ts';
+import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, motionPose, toOwn, lyricSlots, projectEnd } from './engine.ts';
 import { formatTimecode, parseTimecode } from './timecode.ts';
 import type { Clip, Project } from './types.ts';
 
@@ -105,4 +105,10 @@ assert.equal(layoutWords(tokenize('a\nb'), [10, 10], 2, o).h, 40);
 assert.equal(layoutWords([{ w: 'a', t: 0, br: true }, { w: 'b', t: 0, size: 3 }], [10, 30], 2, o).h, 80); // a line is as tall as its largest word
 assert.equal(formatTimecode(65.5, 30), '00:01:05:15');
 assert.deepEqual([parseTimecode('512', 30), parseTimecode('00:01:05:15', 30), parseTimecode('x', 30)], [5.4, 65.5, 0]);
+
+// pictures fitted to lyric lines: repeated when too few, shared when too many, always up to the last line's end
+const two = [{ start: 1, dur: 2 }, { start: 3, dur: 4 }];
+assert.deepEqual(lyricSlots(two, 1), [{ i: 0, start: 1, dur: 2 }, { i: 0, start: 3, dur: 4 }]);
+assert.deepEqual(lyricSlots(two, 3), [{ i: 0, start: 1, dur: 2 }, { i: 1, start: 3, dur: 2 }, { i: 2, start: 5, dur: 2 }]);
+assert.deepEqual([projectEnd({ clips: [{ start: 1, dur: 2 }] } as unknown as Project), projectEnd({ end: 2, clips: [{ start: 1, dur: 2 }] } as unknown as Project)], [3, 2]);
 console.log('ok');

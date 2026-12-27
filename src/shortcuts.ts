@@ -1,6 +1,6 @@
 import { projectEnd } from './engine.ts';
 import {
-  S, addTitle, addTransition, copySelected, duplicateSelected, flush, jumpEdit, moveLayer, nudge, paste, pasteAttributes, pause, removeSelected, saveCopy, seek, select, selectAll, toggleCrop, toggleFull,
+  S, addTitle, addTransition, copySelected, duplicateSelected, flush, jumpEdit, markEnd, moveLayer, nudge, paste, pasteAttributes, pause, removeSelected, saveCopy, seek, select, selectAll, toggleCrop, toggleFull,
   setRange, setUi, setZoom, shuttle, splitAtPlayhead, tapEnd, tapHit, toggleEnabled, toggleLink, toggleMarker, togglePlay, trimToPlayhead, undo, zoomToFit,
 } from './store.ts';
 
@@ -31,6 +31,7 @@ export const SHORTCUTS: Record<string, Shortcut[]> = {
     { combos: ['m'], label: 'Add or remove marker', run: toggleMarker },
     { combos: ['i'], label: 'Mark in', run: () => setRange('in') },
     { combos: ['o'], label: 'Mark out', run: () => setRange('out') },
+    { combos: ['e'], label: 'Mark end: the video ends at the playhead', run: () => markEnd() },
     { combos: ['alt+x'], label: 'Clear in and out', run: () => setRange('clear') },
   ],
   Editing: [

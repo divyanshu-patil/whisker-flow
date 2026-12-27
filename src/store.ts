@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { beatTimes, carve, clamp, dragCrop, frameSize, isActive, keyNear, lyricBox, newClip, parseLyrics, projectEnd, recrop, removeKey, scheduleAudio, separateWords, setKey, soundOf, span, splitClip, spreadWords, trimClip, uid, valueAt } from './engine.ts';
+import { beatTimes, carve, clamp, contentEnd, dragCrop, frameSize, isActive, keyNear, lyricBox, lyricSlots, newClip, parseLyrics, projectEnd, recrop, removeKey, scheduleAudio, separateWords, setKey, soundOf, span, splitClip, spreadWords, trimClip, uid, valueAt } from './engine.ts';
 import { NO_EFFECTS, type Amounts } from './fx.ts';
 import { exportStill, exportVideo, type RenderSettings } from './exporter.ts';
 import { NO_PICTURE, openVideo } from './video.ts';
@@ -216,7 +216,7 @@ export function duplicateSelected() {
   const made = copies(src).map(c => ({ ...c, start: c.start + shift }));
   S.project.clips.push(...made); S.sel = made.map(c => c.id); overwrite(made);
 }
-const OWN = ['id', 'type', 'start', 'dur', 'offset', 'speed', 'off', 'track', 'asset', 'words', 'lyric', 'crop', 'flip', 'keys', 'link', 'below', 'key', 'mask'];
+const OWN = ['again', 'id', 'type', 'start', 'dur', 'offset', 'speed', 'off', 'track', 'asset', 'words', 'lyric', 'crop', 'flip', 'keys', 'link', 'below', 'key', 'mask'];
 const styleOf = (c?: Clip): object => (c ? structuredClone(Object.fromEntries(Object.entries(c).filter(([k]) => !OWN.includes(k)))) : {});
 export function pasteAttributes() {
   const from = clipboard[0], to = editable().filter(c => c.type === from?.type);
@@ -247,9 +247,20 @@ export function toggleMarker() {
   commit();
 }
 export function setRange(edge: 'in' | 'out' | 'clear') {
-  const p = S.project, end = Math.max(projectEnd(p), S.time + 1), [a, b] = p.range ?? [0, end], t = S.time;
+  const p = S.project, end = p.end ?? Math.max(projectEnd(p), S.time + 1), [a, b] = p.range ?? [0, end], t = Math.min(S.time, end);
+  if (edge === 'in' && t > end - 0.05) return toast('The video has already ended here.');
   p.range = edge === 'clear' ? null : edge === 'in' ? [t, b > t + 0.05 ? b : end] : [a < t - 0.05 ? a : 0, Math.max(t, 0.1)];
   commit();
+}
+
+// End the video at the playhead. Clips after it stay on the timeline but are not played or rendered.
+export function markEnd(clear = false) {
+  const p = S.project, t = toFrame(S.time);
+  if (clear) { delete p.end; commit(); return toast('The video ends with the last clip again.'); }
+  if (t <= 0) return toast('Move the playhead to where the video should end first.');
+  p.end = t;
+  if (p.range) p.range = p.range[0] > t - 0.05 ? null : [p.range[0], Math.min(p.range[1], t)];
+  commit(); toast('The video now ends at the playhead.');
 }
 
 /* ---------- time ---------- */
@@ -289,6 +300,7 @@ export function setSpeed(c: AudioClip | ImageClip, speed: number) {
       }
       S.project.markers = S.project.markers.map(m => (inside(m) ? move(m) : m));
       if (S.project.range) S.project.range = S.project.range.map(m => (inside(m - 1e-3) ? move(m) : m)) as [number, number];
+      if (S.project.end && inside(S.project.end - 1e-3)) S.project.end = move(S.project.end);
     }
   }
   emit(); commitSoon();
@@ -340,7 +352,7 @@ export function cutOnBeats(every: number) {
 
 export const timelineView = { width: 800 }; // visible lane width, kept current by the timeline
 export function setZoom(pps: number) { S.pps = clamp(pps, 3, 600); emit(); }
-export const zoomToFit = () => setZoom((timelineView.width - 40) / Math.max(1, projectEnd(S.project)));
+export const zoomToFit = () => setZoom((timelineView.width - 40) / Math.max(1, projectEnd(S.project), contentEnd(S.project)));
 
 /* ---------- tracks ---------- */
 
@@ -521,7 +533,7 @@ export function copyMotion(from: TextClip) {
   const { reveal, unit, leave, flow, in: into, out, loop, mblur, trans } = from, to = S.project.clips.filter((c): c is TextClip => c.type === 'text' && c !== from && !isLocked(c));
   to.forEach(c => Object.assign(c, structuredClone({ reveal, unit, leave, flow, in: into, out, loop, mblur, trans }))); commit(); toast(`Animation copied to ${to.length} other ${to.length === 1 ? 'text' : 'texts'}.`);
 }
-export function previewClip(c: Clip) { const back = stopAt?.[1] ?? S.time; setTime(Math.max(0, c.start - 0.3)); stopAt = [Math.min(c.start + c.dur + 0.3, projectEnd(S.project) - 0.05), back]; void play(1, true); }
+export function previewClip(c: Clip) { const back = stopAt?.[1] ?? S.time; setTime(Math.max(0, c.start - 0.3)); stopAt = [Math.min(c.start + c.dur + 0.3, contentEnd(S.project) - 0.05), back]; void play(1, true); }
 
 export const pickedWords = () => { const c = selected().find((c): c is TextClip => c.type === 'text'); return c && S.words ? { c, words: S.words.filter(i => c.words[i]) } : null; };
 export function editWords(fn: (w: Word, c: TextClip) => void) { const p = pickedWords(); if (p && !isLocked(p.c)) editOne(() => p.words.forEach(i => fn(p.c.words[i], p.c))); }
@@ -547,11 +559,36 @@ export function importLyrics(text: string, name = 'lyrics') {
   toast(`${lines.length} lyric lines ${old.length ? 'replaced the old ones' : 'added'}.${timed ? '' : ' Use tap sync to match them to the song.'}`);
 }
 
-export function matchImages() {
-  const lines = lyricClips(), imgs = imageClips();
-  if (!lines.length || !imgs.length) return toast('Add lyrics and at least one image first.');
-  const made = lines.map((l, i): ImageClip => ({ ...structuredClone(imgs[i % imgs.length]), id: uid(), track: imgs[0].track, start: l.start, dur: l.dur }));
-  drop(imgs); S.project.clips.push(...made); S.sel = []; commit();
+// Every image or video, also those still only in the media pool, takes the time of a lyric line, in order, up to the last line.
+export function syncToLyrics(kind: 'image' | 'video' | 'both') {
+  const p = S.project, end = contentEnd(p), wants = (type?: string) => type === kind || (kind === 'both' && (type === 'image' || type === 'video'));
+  const lines = lyricClips(), have = p.clips.filter((c): c is ImageClip => c.type === 'image' && !c.below && !isLocked(c) && wants(S.assets.get(c.asset)?.type)).sort(byStart);
+  const fresh = have.filter(c => !c.again || !have.some(o => o.asset === c.asset && !o.again));
+  const used = new Set(p.clips.map(c => (c.type === 'text' ? '' : c.asset))), pool = p.media.flatMap(id => { const a = S.assets.get(id); return a && !used.has(id) && wants(a.type) ? [a] : []; });
+  if (!lines.length || !(fresh.length + pool.length)) return toast(`Add lyrics and at least one ${kind === 'both' ? 'image or video' : kind} first.`);
+  const src: Clip[][] = structuredClone([...fresh.map(c => twins(c) as Clip[]), ...pool.map(a => (a.type === 'video' ? videoClips(a, end)
+    : [newClip('image', { ...imageSpot(), ...styleOf(imageClips().at(-1)), asset: a.id, start: end, track: trackFor('image', end, 1) })]))]);
+  drop(have.flatMap(c => twins(c)));
+  const from = new Map<number, number>(); // where a video that comes back carries on
+  const made = lyricSlots(lines, src.length).flatMap(({ i, start, dur }) => {
+    const again = from.has(i), group = again ? copies(src[i]) : structuredClone(src[i]);
+    for (const o of group) {
+      if (o.type === 'image') { if (again) o.again = true; else delete o.again; }
+      if (o.type === 'text') continue;
+      const media = mediaDur(o); let need = span(o, dur);
+      o.start = start;
+      if (media < Infinity) {
+        if (need > media) { delete o.keys.speed; o.speed = Math.max(0.25, media / dur); need = dur * o.speed; } // too short for the line: slow it down
+        const next = from.get(i) ?? o.offset;
+        o.offset = next + need <= media + 1e-3 ? next : Math.min(o.offset, Math.max(0, media - need));
+      }
+      trimClip(o, 'r', start + dur, media);
+    }
+    const c = group[0]; from.set(i, c.type === 'text' ? 0 : c.offset + span(c, c.dur));
+    return group;
+  });
+  p.clips.push(...made); S.sel = []; overwrite(made);
+  toast(`${src.length} ${src.length === 1 ? 'file or clip' : 'files and clips'} fitted to ${lines.length} lyric ${lines.length === 1 ? 'line' : 'lines'}.`);
 }
 
 // Pictures move, time slots stay put.
@@ -633,7 +670,8 @@ export async function importFiles(list: Iterable<File>, place = S.autoPlace, ove
       if (a?.type === 'video' && a.lostSound) toast(`The picture of ${f.name} was imported, but this browser cannot read its sound.`);
     }
     for (const f of of('lyrics')) importLyrics(await f.text(), f.name);
-    const pics = (await Promise.all(of('image').map(f => load(f, 'image')))).filter(a => a !== null);
+    const pics = (await Promise.all(of('image').map(f => load(f, 'image')))).filter(a => a !== null), ids = pics.map(a => a.id);
+    S.project.media = [...S.project.media.filter(id => !ids.includes(id)), ...ids]; // in the order picked, not the order they finished loading
     if (overlay) pics.forEach(a => addOverlay(a.id)); else if (pics.length && place) placeImages(pics);
     commit();
   } finally { S.busy = false; emit(); }
@@ -641,11 +679,15 @@ export async function importFiles(list: Iterable<File>, place = S.autoPlace, ove
 }
 
 // A video's picture fills the frame and its sound goes on an audio track, linked to it.
-function insertVideo(a: VideoAsset, start: number, track?: Track, soundOnly = track?.kind === 'audio', look: Partial<ImageClip> = {}) {
-  if (soundOnly && !a.buffer) return toast(`${a.name} has no sound.`);
+function videoClips(a: VideoAsset, start: number, track?: Track, soundOnly = false, look: Partial<ImageClip> = {}) {
   const made: Clip[] = [], base = { asset: a.id, start, dur: a.dur, ...(a.buffer && !soundOnly && { link: uid() }) };
   if (!soundOnly) made.push(newClip('image', { ...base, in: { type: 'none', dur: 0.15 }, size: frameSize(a, { l: 0, t: 0, r: 0, b: 0 }, S.project, 'fill'), track: track?.id ?? trackFor('video', start, a.dur), ...look }));
   if (a.buffer) made.push(newClip('audio', { ...base, track: soundOnly && track ? track.id : trackFor(soundOnly ? 'audio' : 'sound', start, a.dur) }));
+  return made;
+}
+function insertVideo(a: VideoAsset, start: number, track?: Track, soundOnly = track?.kind === 'audio', look: Partial<ImageClip> = {}) {
+  if (soundOnly && !a.buffer) return toast(`${a.name} has no sound.`);
+  const made = videoClips(a, start, track, soundOnly, look);
   if (!soundOnly && !S.project.clips.some(isVideo)) { // the first video: recolour text nobody has styled yet
     const ink = newClip('text').color;
     for (const c of S.project.clips) if (c.type === 'text' && c.color === ink && !c.shadow.a && !c.box.a) Object.assign(c, onVideo());
@@ -788,7 +830,7 @@ function startClock(from: number) {
   sound = scheduleAudio(ac!, master, S.project, S.assets, from, when);
 }
 function resyncAudio() { if (S.playing && S.rate === 1 && audioKey !== audioState()) startClock(Math.max(0, now())); }
-const playSpan = (): [number, number] => (S.loop && S.project.range && !S.tap ? S.project.range : [0, projectEnd(S.project)]);
+const playSpan = (): [number, number] => (S.loop && S.project.range && !S.tap && !stopAt ? S.project.range : [0, S.tap || stopAt ? contentEnd(S.project) : projectEnd(S.project)]);
 
 let stopAt: [end: number, back: number] | null = null; // playing only one clip: where to stop, and where to return to
 export async function play(rate = 1, once = false) {
