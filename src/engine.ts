@@ -819,7 +819,7 @@ export function fitWords(ctx: Ctx, c: TextClip, width: number) {
   c.words.forEach((w, i) => { lines.at(-1)!.push(i); if (w.br && i < last) lines.push([]); });
   for (const l of lines) {
     const [a, b] = [m.full.pos[l[0]], m.full.pos[l.at(-1)!]], natural = b.x + m.widths[l.at(-1)!] / 2 - a.x + m.widths[l[0]] / 2;
-    const k = Math.min(Math.min(width, c.wrap * W) * 0.995 / natural, H * 0.2 / m.px); // a single short word stops at a fifth of the frame's height
+    const k = Math.min(Math.min(width, c.wrap * W) * 0.995 / natural, H * 0.5 / m.px); // only one or two letters stop short of the full width, or they would cover the whole frame
     for (const i of l) c.words[i].size = Math.floor(k * 1000) / 1000;
   }
 }
@@ -836,7 +836,7 @@ export function fitBox(ctx: Ctx, parts: TextClip[], width: number, height: numbe
       const cuts = new Set(Array.from({ length: n - 1 }, (_, j) => { const want = all * (j + 1) / n; return ends.reduce((a, e, i) => (Math.abs(e - want) < Math.abs(ends[a] - want) ? i : a), 0); })); // lines of about equal length
       const o = { ...c, words: c.words.map((w, i) => ({ ...w, br: cuts.has(i) && i < c.words.length - 1 ? true : undefined })) };
       fitWords(ctx, o, width);
-      const { w, h } = size(o), k = Math.min(1, high / h), area = w * h * k * k;
+      const { w, h } = size(o), k = Math.min(1, high / h), area = w * h * k * k * (w * k > width * 0.8 ? 1.5 : 1); // rather wide than tall
       if (area > most * 1.01) { most = area; best = o.words.map(q => ({ ...q, size: Math.floor(q.size! * k * 1000) / 1000 })); }
     }
     c.words = best;
