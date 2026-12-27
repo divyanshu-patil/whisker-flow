@@ -824,6 +824,25 @@ export function fitWords(ctx: Ctx, c: TextClip, width: number) {
   }
 }
 
+// Fill the same box with each of these texts: break them into the number of lines that covers most of it.
+export function fitBox(ctx: Ctx, parts: TextClip[], width: number, height: number) {
+  const { width: W, height: H } = ctx.canvas, u = Math.min(W, H) / 1080, size = (c: TextClip) => prepText(ctx, c, W, u).full;
+  const oneLine = (c: TextClip) => { c.words.forEach(w => { delete w.br; }); fitWords(ctx, c, width); return size(c).h; };
+  const high = Math.max(height, ...parts.map(oneLine)); // a short word on one line may be taller than the box was
+  for (const c of parts) {
+    let best = c.words, most = 0;
+    const ends = c.words.map((_, i) => c.words.slice(0, i + 1).reduce((n, w) => n + w.w.length + 1, 0)), all = ends.at(-1)!;
+    for (let n = 1; n <= Math.min(6, c.words.length); n++) {
+      const cuts = new Set(Array.from({ length: n - 1 }, (_, j) => { const want = all * (j + 1) / n; return ends.reduce((a, e, i) => (Math.abs(e - want) < Math.abs(ends[a] - want) ? i : a), 0); })); // lines of about equal length
+      const o = { ...c, words: c.words.map((w, i) => ({ ...w, br: cuts.has(i) && i < c.words.length - 1 ? true : undefined })) };
+      fitWords(ctx, o, width);
+      const { w, h } = size(o), k = Math.min(1, high / h), area = w * h * k * k;
+      if (area > most * 1.01) { most = area; best = o.words.map(q => ({ ...q, size: Math.floor(q.size! * k * 1000) / 1000 })); }
+    }
+    c.words = best;
+  }
+}
+
 // Resting box of a clip in canvas pixels, for selection handles and hit tests. With clips given, lyrics all get the box of the largest one.
 export function bounds(ctx: Ctx, c: TextClip | ImageClip, time: number, assets: Assets, clips?: Clip[]) {
   const { width: W, height: H } = ctx.canvas, u = Math.min(W, H) / 1080, t = time - c.start;
