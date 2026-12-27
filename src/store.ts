@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from 'react';
-import { carve, clamp, findBeats, frameSize, isActive, keyNear, newClip, parseLyrics, projectEnd, removeKey, scheduleAudio, setKey, soundOf, splitClip, spreadWords, trimClip, uid, valueAt } from './engine.ts';
+import { beatTimes, carve, clamp, frameSize, isActive, keyNear, newClip, parseLyrics, projectEnd, removeKey, scheduleAudio, setKey, soundOf, span, splitClip, spreadWords, trimClip, uid, valueAt } from './engine.ts';
 import { exportStill, exportVideo, type RenderSettings } from './exporter.ts';
 import { NO_PICTURE, openVideo } from './video.ts';
-import type { Animatable, Asset, Assets, AudioClip, Clip, ImageClip, Project, StoredAsset, TextClip, Track, TrackKind, VideoAsset } from './types.ts';
+import type { Animatable, Asset, Assets, AudioClip, Clip, Ease, ImageClip, Project, StoredAsset, TextClip, Track, TrackKind, VideoAsset } from './types.ts';
 
 /* The project is one mutable, JSON-safe object. Change it, then call emit() (redraw) or commit() (redraw + undo step + autosave). */
 
@@ -48,7 +48,9 @@ export function toast(msg: string) {
 export const byStart = (a: Clip, b: Clip) => a.start - b.start;
 const isLyric = (c: Clip): c is TextClip => c.type === 'text' && c.lyric;
 export const lyricClips = () => S.project.clips.filter(isLyric).sort(byStart);
-export const imageClips = () => S.project.clips.filter((c): c is ImageClip => c.type === 'image' && !isVideo(c)).sort(byStart);
+export const imageClips = () => S.project.clips.filter(isPicture).sort(byStart);
+// A still or GIF, as opposed to a video or an adjustment clip.
+export const isPicture = (c: Clip): c is ImageClip => c.type === 'image' && !c.below && !isVideo(c);
 export const isVideo = (c: Clip) => c.type === 'image' && S.assets.get(c.asset)?.type === 'video';
 // Clips tied to this one, itself included. twins: only those cut from the same file, like a video's picture and sound.
 export const linked = (c: Clip) => (c.link ? S.project.clips.filter(o => o.link === c.link) : [c]);
@@ -101,15 +103,16 @@ export const read = (o: object, path: string) => path.split('.').reduce<unknown>
 const put = (o: object, path: string, v: unknown) => { const k = path.split('.'), last = k.pop()!; (k.reduce<unknown>((a, b) => (a as Bag)[b], o) as Bag)[last] = v; };
 
 // Clips a style change applies to: the selection, widened to every lyric or image when that scope is on.
-export function targets<C extends Clip>(c: C): C[] {
-  const all: Clip[] = isLyric(c) && S.allLyrics ? lyricClips() : c.type === 'image' && !isVideo(c) && S.allImages ? imageClips() : editable().filter(o => o.type === c.type);
+export function targets<C extends Clip>(c: C, path = ''): C[] {
+  if (path === 'speed' && c.type !== 'text') return twins(c) as Clip[] as C[]; // picture and sound keep one speed
+  const all: Clip[] = isLyric(c) && S.allLyrics ? lyricClips() : isPicture(c) && S.allImages ? imageClips() : editable().filter(o => o.type === c.type);
   return all as C[];
 }
 export const localTime = (c: Clip) => clamp(S.time - c.start, 0, c.dur);
 
 export function edit(c: Clip, path: string, v: unknown) {
   const animated = !!c.keys[path as Animatable]?.length;
-  for (const o of targets(c)) {
+  for (const o of targets(c, path)) {
     if (animated) setKey(o, path as Animatable, localTime(c), v as number);
     else put(o, path, v);
   }
@@ -119,7 +122,13 @@ export function editOne(fn: () => void) { fn(); emit(); commitSoon(); }
 
 export function toggleKey(c: Clip, k: Animatable) {
   const t = localTime(c), on = keyNear(c, k, t) >= 0;
-  for (const o of targets(c)) on ? removeKey(o, k, t) : setKey(o, k, t, valueAt(o, k, t));
+  for (const o of targets(c, k)) on ? removeKey(o, k, t) : setKey(o, k, t, valueAt(o, k, t));
+  commit();
+}
+// The keyframes under the playhead, across every parameter, and the curve they share.
+export const keysHere = (c: Clip) => (Object.keys(c.keys) as Animatable[]).flatMap(k => { const i = keyNear(c, k, localTime(c)); return i < 0 ? [] : [[k, i] as const]; });
+export function setEase(c: Clip, e: Ease) {
+  for (const [k, i] of keysHere(c)) { const t = c.keys[k]![i].t; for (const o of targets(c, k)) { const j = keyNear(o, k, t); if (j >= 0) o.keys[k]![j].e = e; } }
   commit();
 }
 export function jumpKey(c: Clip, k: Animatable, dir: 1 | -1) {
@@ -188,7 +197,7 @@ export function duplicateSelected() {
   const made = copies(src).map(c => ({ ...c, start: c.start + shift }));
   S.project.clips.push(...made); S.sel = made.map(c => c.id); overwrite(made);
 }
-const OWN = ['id', 'type', 'start', 'dur', 'offset', 'speed', 'off', 'track', 'asset', 'words', 'lyric', 'crop', 'flip', 'keys', 'link'];
+const OWN = ['id', 'type', 'start', 'dur', 'offset', 'speed', 'off', 'track', 'asset', 'words', 'lyric', 'crop', 'flip', 'keys', 'link', 'below', 'key'];
 const styleOf = (c?: Clip): object => (c ? structuredClone(Object.fromEntries(Object.entries(c).filter(([k]) => !OWN.includes(k)))) : {});
 export function pasteAttributes() {
   const from = clipboard[0], to = editable().filter(c => c.type === from?.type);
@@ -248,14 +257,14 @@ export function setSpeed(c: AudioClip | ImageClip, speed: number) {
   const k = c.speed / speed, s0 = c.start, end = c.start + c.dur;
   if (!Number.isFinite(k) || k === 1) return;
   const inside = (t: number) => t >= s0 - 1e-3 && t < end, move = (t: number) => s0 + (t - s0) * k;
-  if (c.type === 'image' && !isVideo(c)) c.speed = speed; // a GIF keeps its place on the timeline
+  if (isPicture(c)) c.speed = speed; // a GIF keeps its place on the timeline
   else {
     for (const o of twins(c)) { o.speed = speed; o.dur *= k; for (const ks of Object.values(o.keys)) ks.forEach(q => (q.t *= k)); }
     if (S.retime && c.type === 'audio' && !c.link) {
       for (const o of S.project.clips) {
         if ((o.type === 'audio' && !o.link) || !inside(o.start)) continue;
         o.start = move(o.start); o.dur *= k;
-        if (o.type === 'audio' || isVideo(o)) o.speed /= k; // videos keep showing the same moments
+        if (o.type === 'audio' || isVideo(o)) { o.speed /= k; o.keys.speed?.forEach(q => (q.v /= k)); } // videos keep showing the same moments
         if (o.type === 'text') o.words.forEach(w => (w.t *= k));
         for (const ks of Object.values(o.keys)) ks.forEach(q => (q.t *= k));
       }
@@ -265,17 +274,49 @@ export function setSpeed(c: AudioClip | ImageClip, speed: number) {
   }
   emit(); commitSoon();
 }
-const heard = (c: AudioClip) => { const a = S.assets.get(c.asset); return soundOf(a)?.peaks.subarray(Math.floor(c.offset * 100), Math.ceil((c.offset + c.dur * c.speed) * 100)) ?? new Float32Array(); };
+const heard = (c: AudioClip) => { const a = S.assets.get(c.asset); return soundOf(a)?.peaks.subarray(Math.floor(c.offset * 100), Math.ceil((c.offset + span(c, c.dur)) * 100)) ?? new Float32Array(); };
 export function normalize(c: AudioClip) {
   const top = heard(c).reduce((m, v) => Math.max(m, v), 0);
   if (top < 0.001) return toast('This clip is silent, so there is nothing to normalize.');
   delete c.keys.volume; c.volume = Math.min(4, 0.95 / top); commit();
 }
 export function markBeats(c: AudioClip) {
-  const p = S.project, end = c.start + c.dur, beats = findBeats(heard(c)).map(t => c.start + t / c.speed);
+  const p = S.project, end = c.start + c.dur, beats = beatTimes({ ...p, clips: [c], tracks: [] }, S.assets);
   if (!beats.length) return toast('No clear beats found. Add markers by hand with M while the song plays.');
   p.markers = [...p.markers.filter(m => m < c.start || m > end), ...beats]; commit();
   toast(`${beats.length} beat markers added. Clips snap to them.`);
+}
+
+// The beats to work with: markers if there are any, or else what can be heard in the song.
+function beatGrid(every: number) {
+  const p = S.project, all = p.markers.length > 1 ? [...p.markers].sort((a, b) => a - b) : beatTimes(p, S.assets);
+  if (all.length < 2) toast('No clear beats found. Add markers by hand with M while the song plays, then try again.');
+  return all.length < 2 ? null : all.filter((_, i) => i % every === 0);
+}
+// Line up pictures and videos so each one starts on a beat: the selected ones, or the fullest track.
+export function fitToBeats(every: number) {
+  const grid = beatGrid(every), isPic = (c: Clip): c is ImageClip => c.type === 'image' && !c.below && !isLocked(c), chosen = selected().filter(isPic);
+  if (!grid) return;
+  const rows = S.project.tracks.map(t => S.project.clips.filter(isPic).filter(c => c.track === t.id)), row = (chosen.length > 1 ? chosen : rows.reduce((a, b) => (b.length > a.length ? b : a), [])).sort(byStart);
+  if (!row.length) return toast('Put some images or videos on the timeline first.');
+  const from = Math.max(0, grid.findIndex(b => b >= row[0].start - 0.05)), fits = row.slice(0, grid.length - from - 1), all = new Set(fits.flatMap(c => twins(c)));
+  fits.forEach((c, i) => {
+    const group = twins(c), a = toFrame(grid[from + i]), b = toFrame(grid[from + i + 1]);
+    for (const o of group) { o.start = a; trimClip(o, 'r', b, mediaDur(o)); }
+  });
+  let after = toFrame(grid[from + fits.length]);
+  for (const c of row.slice(fits.length)) { for (const o of twins(c)) { o.start = after; all.add(o); } after += c.dur; } // the rest follow on, uncut
+  S.sel = []; overwrite([...all]);
+  toast(fits.length < row.length ? `${fits.length} of ${row.length} clips fitted. The song has no beats left for the rest.` : `${fits.length} clips now change on the beat.`);
+}
+export function cutOnBeats(every: number) {
+  const grid = beatGrid(every), pick = selected().filter(c => c.type !== 'text');
+  if (!grid) return;
+  if (!pick.length) return toast('Select the clip to cut first.');
+  let n = 0;
+  for (const b of grid.toReversed()) n += splitAt(toFrame(b), pick).filter(c => c.type === pick[0].type).length; // from the end, so each cut still lands in the first half
+  if (!n) return toast('No beats fall inside this clip.');
+  commit(); toast(`Cut in ${n} ${n === 1 ? 'place' : 'places'}.`);
 }
 
 export const timelineView = { width: 800 }; // visible lane width, kept current by the timeline
@@ -315,15 +356,16 @@ export const trackLabel = (t: Track) => {
   return t.kind === 'audio' ? `A${i + 1}` : `V${same.length - i}`;
 };
 // First unlocked track with room for the clip, preferring ones that already hold the same type.
-type Role = Clip['type'] | 'video' | 'sound';
-const roleOf = (c: Clip): Role => (isVideo(c) ? 'video' : c.type === 'audio' && c.link ? 'sound' : c.type);
+type Role = Clip['type'] | 'video' | 'sound' | 'effect';
+const roleOf = (c: Clip): Role => (c.type === 'image' && c.below ? 'effect' : isVideo(c) ? 'video' : c.type === 'audio' && c.link ? 'sound' : c.type);
 function trackFor(role: Role, start: number, dur: number) {
   const { tracks, clips } = S.project, kind = role === 'audio' || role === 'sound' ? 'audio' : 'visual';
   const holds = (t: Track, r: Role) => clips.some(c => c.track === t.id && roleOf(c) === r);
   const free = tracks.filter(t => t.kind === kind && !t.locked && !clips.some(c => c.track === t.id && (roleOf(c) !== role || (c.start < start + dur - 1e-3 && c.start + c.dur > start + 1e-3))));
-  const home = { text: 'Lyrics', image: 'Images', audio: 'Song', video: 'Video', sound: 'Video sound' }[role];
+  const home = { text: 'Lyrics', image: 'Images', audio: 'Song', video: 'Video', sound: 'Video sound', effect: 'Effects' }[role];
   const found = free.find(t => holds(t, role)) ?? free.find(t => t.name === home);
   if (found) return found.id;
+  if (role === 'effect') { const t = newTrack(home, kind); tracks.unshift(t); return t.id; } // on top, so it changes everything
   if (role !== 'video' && role !== 'sound') return (free[0] ?? addTrack(kind)).id;
   // Videos go behind lyrics and images. A second one at the same time goes just above the first.
   const t = newTrack(home, kind), above = tracks.findIndex(k => holds(k, 'video'));
@@ -348,11 +390,11 @@ export function applyLayout(kind: 'stack' | 'side') {
   const tall = portrait(), pos = kind === 'stack'
     ? { image: { x: 0.5, y: tall ? 0.29 : 0.36, size: tall ? 580 : 520 }, text: { x: 0.5, y: tall ? 0.505 : 0.82, wrap: 0.86, size: 190 } }
     : { image: { x: 0.27, y: 0.5, size: tall ? 470 : 680 }, text: { x: 0.73, y: 0.5, wrap: 0.48, size: tall ? 125 : 170 } };
-  for (const c of S.project.clips) if ((c.type === 'image' && !isVideo(c)) || isLyric(c)) Object.assign(c, pos[c.type]);
+  for (const c of S.project.clips) if (isPicture(c) || isLyric(c)) Object.assign(c, pos[c.type]);
   commit();
 }
 export function fitFrame(c: ImageClip, mode: 'fill' | 'fit') {
-  const a = S.assets.get(c.asset);
+  const a = c.below ? { type: 'below', w: S.project.w, h: S.project.h } as const : S.assets.get(c.asset);
   if (!a || a.type === 'audio') return;
   delete c.keys.size; delete c.keys.x; delete c.keys.y;
   Object.assign(c, { x: 0.5, y: 0.5, size: frameSize(a, c.crop, S.project, mode) }); commit();
@@ -362,6 +404,52 @@ export function addTitle() {
   const c = newClip('text', { ...textSpot(), ...textLook(), ...styleOf(lyricClips()[0]), x: 0.5, y: 0.2, start: S.time, dur: 2, words: [{ w: 'Your', t: 0 }, { w: 'title', t: 0.3 }] });
   c.track = trackFor('text', c.start, c.dur);
   S.project.clips.push(c); S.sel = [c.id]; commit();
+}
+
+// An empty clip whose looks and effects apply to every layer under it. Covers the whole reel until it is trimmed.
+export function addAdjustment() {
+  const dur = projectEnd(S.project);
+  if (!dur) return toast('Add something to the timeline first.');
+  const c = newClip('image', { below: true, start: 0, dur, in: { type: 'none', dur: 0.15 }, size: frameSize(S.project, { l: 0, t: 0, r: 0, b: 0 }, S.project, 'fill') });
+  c.track = trackFor('effect', 0, dur);
+  S.project.clips.push(c); S.sel = [c.id]; commit();
+}
+
+// Clips that touch the end of another one on their track, so a transition has something to leave.
+const cuts = () => { const pics = S.project.clips.filter((c): c is ImageClip => c.type === 'image' && !isLocked(c)); return pics.filter(c => pics.some(o => o !== c && o.track === c.track && Math.abs(o.start + o.dur - c.start) < 2e-3)); };
+export const hasCut = (c: ImageClip) => cuts().includes(c);
+export function addTransition() {
+  const all = cuts(), near = all.toSorted((a, b) => Math.abs(a.start - S.time) - Math.abs(b.start - S.time)), pick = all.filter(c => S.sel.includes(c.id)), to = pick.length ? pick : near.slice(0, 1);
+  if (!to.length) return toast('A transition goes where two images or videos touch on the same track.');
+  to.forEach(c => { if (c.trans.type === 'none') c.trans.type = 'dissolve'; });
+  select(to.map(c => c.id)); commit();
+}
+export function transitionEverywhere(from: ImageClip) {
+  const to = cuts().filter(c => c.track === from.track);
+  to.forEach(c => (c.trans = { ...from.trans })); commit(); toast(`Used on ${to.length} ${to.length === 1 ? 'cut' : 'cuts'}.`);
+}
+
+export function setRamp(c: ImageClip, points: [at: number, speed: number][] | null) {
+  for (const o of twins(c)) {
+    const plays = span(o, o.dur);
+    delete o.keys.speed; o.speed = plays / o.dur;
+    if (!points) continue;
+    o.keys.speed = points.map(([at, v]) => ({ t: at * o.dur, v }));
+    const k = plays / span(o, o.dur); o.keys.speed.forEach(q => (q.v *= k));
+  }
+  commit();
+}
+
+/* ---------- text styles ---------- */
+
+const MINE = 'lyric-reel-styles';
+export const myStyles = (): Record<string, object> => { try { return JSON.parse(localStorage.getItem(MINE) ?? '{}'); } catch { return {}; } };
+const keepStyles = (all: Record<string, object>) => { try { localStorage.setItem(MINE, JSON.stringify(all)); } catch { toast('The style could not be saved. The browser has no room left.'); } emit(); };
+export const saveStyle = (c: TextClip, name: string) => { const { x, y, rot, ...look } = styleOf(c) as Partial<TextClip>; keepStyles({ ...myStyles(), [name]: look }); };
+export const deleteStyle = (name: string) => { const { [name]: _, ...rest } = myStyles(); keepStyles(rest); };
+export function applyStyle(c: TextClip, look: object) { // starts from the defaults, so nothing is left over from the last style
+  const { x, y, rot, wrap, opacity, blend, size, ...plain } = styleOf(newClip('text')) as Partial<TextClip>;
+  targets(c).forEach(o => Object.assign(o, structuredClone({ ...plain, ...look }))); commit();
 }
 
 export function importLyrics(text: string, name = 'lyrics') {

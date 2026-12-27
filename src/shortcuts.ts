@@ -1,6 +1,6 @@
 import { projectEnd } from './engine.ts';
 import {
-  S, addTitle, copySelected, duplicateSelected, flush, jumpEdit, moveLayer, nudge, paste, pasteAttributes, pause, removeSelected, saveCopy, seek, select, selectAll,
+  S, addTitle, addTransition, copySelected, duplicateSelected, flush, jumpEdit, moveLayer, nudge, paste, pasteAttributes, pause, removeSelected, saveCopy, seek, select, selectAll,
   setRange, setUi, setZoom, shuttle, splitAtPlayhead, tapEnd, tapHit, toggleEnabled, toggleLink, toggleMarker, togglePlay, trimToPlayhead, undo, zoomToFit,
 } from './store.ts';
 
@@ -53,6 +53,7 @@ export const SHORTCUTS: Record<string, Shortcut[]> = {
     { combos: ['mod+a'], label: 'Select all', run: selectAll },
     { combos: ['escape', 'mod+shift+a'], label: 'Deselect all', run: () => select([]) },
     { combos: ['t'], label: 'Add title at playhead', run: addTitle },
+    { combos: ['shift+t'], label: 'Add transition at the nearest cut', run: addTransition },
   ],
   'Project and view': [
     { combos: ['mod+z'], label: 'Undo', run: () => undo(-1) },

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime } from './engine.ts';
+import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving } from './engine.ts';
 import { formatTimecode, parseTimecode } from './timecode.ts';
-import type { Clip } from './types.ts';
+import type { Clip, Project } from './types.ts';
 
 // plain LRC: end of a line is the start of the next, offset tag, repeated stamps, blank line as an end marker
 let l = parseLyrics('[ti:x]\n[offset:500]\n[00:01.50][00:10.50]hello there\n[00:03.50]\n[00:12.50]bye');
@@ -62,6 +62,21 @@ const none = { l: 0, t: 0, r: 0, b: 0 }, reel = { w: 1080, h: 1920 };
 assert.deepEqual([frameSize({ w: 1080, h: 1920 }, none, reel, 'fill'), frameSize({ w: 1920, h: 1080 }, none, reel, 'fill'), frameSize({ w: 1920, h: 1080 }, none, reel, 'fit')], [1920, 3414, 1080]);
 // the default lyric spot is clear of Instagram's caption, the old one was not
 assert.deepEqual([0.505, 0.7].map(y => isCovered({ x: 540, y: y * 1920, w: 920, h: 180, r: 0 }, 1080, 1920)), [false, true]);
+
+// speed ramps: span and reach undo each other, and cutting a ramp loses no source
+const ramp = newClip('image', { start: 0, dur: 4, offset: 1, keys: { speed: [{ t: 0, v: 3 }, { t: 2, v: 0.5 }, { t: 4, v: 3 }] } });
+const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 2e-3, `${a} is not ${b}`);
+near(span(ramp, 4), 7); near(reach(ramp, span(ramp, 1.3)), 1.3); near(rate(ramp, 2), 0.5);
+const ramp2 = splitClip(ramp, 1.5)!; near(ramp2.offset + span(ramp2, ramp2.dur), 8); near(rate(ramp2, 0.5), 0.5);
+trimClip(ramp2, 'r', 99, 9); near(ramp2.offset + span(ramp2, ramp2.dur), 9); // stops where the file does
+// keyframe curves
+const held = newClip('image', { keys: { x: [{ t: 0, v: 0, e: 'hold' }, { t: 1, v: 1, e: 'linear' }, { t: 2, v: 2 }] } });
+assert.deepEqual([valueAt(held, 'x', 0.9), valueAt(held, 'x', 1.25)], [0, 1.25]);
+// a transition keeps the clip before it on screen while it runs, and only where the two touch
+const A = newClip('image', { track: 'V', start: 0, dur: 2 }), B = newClip('image', { track: 'V', start: 2, dur: 2, trans: { type: 'dissolve', dur: 0.5 } }), C = newClip('image', { track: 'V', start: 5, dur: 1, trans: { type: 'push', dur: 0.5 } });
+const reelOf = { tracks: [{ id: 'V', kind: 'visual' }], clips: [A, B, C] } as unknown as Project, on = (t: number) => stack(reelOf, t).map(c => [A, B, C].indexOf(c as typeof A)).join();
+assert.deepEqual([on(1.9), on(2.2), on(2.6), on(5.1)], ['0', '0,1', '1', '2']); assert.equal(leaving(reelOf).size, 1);
+assert.equal(splitClip(B, 3)!.trans.type, 'none'); // cutting a clip does not repeat its transition
 
 // beats: a decaying thump every half second
 assert.deepEqual(findBeats(Array.from({ length: 300 }, (_, i) => Math.exp(-(i % 50) / 12))), [0, 0.5, 1, 1.5, 2, 2.5]);

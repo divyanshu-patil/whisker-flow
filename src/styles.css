@@ -94,6 +94,7 @@ summary::before { content: ""; border: 4px solid transparent; border-left: 5px s
 .wordrow { display: grid; grid-template-columns: minmax(0, 1fr) 74px 66px 42px; gap: 6px; align-items: center; } .wordrow.head { color: var(--dim); font-size: 11.5px; } .wordrow span { overflow: hidden; text-overflow: ellipsis; } .wordrow input[type=number] { padding: 2px 5px; }
 .times { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; } .time { display: grid; gap: 2px; font-size: 11.5px; color: var(--dim); } .time input { padding: 3px 5px; color: var(--text); font-variant-numeric: tabular-nums; }
 .shift span { color: var(--dim); } .shift button { padding: 3px 8px; }
+.styles { display: flex; flex-wrap: wrap; gap: 5px; } .mine { display: inline-flex; } .mine button:first-child { border-radius: 4px 0 0 4px; } .mine button:last-child { border-radius: 0 4px 4px 0; border-left: 0; padding: 4px 7px; color: var(--dim); }
 #fontbtn { font-size: 21px; justify-content: start; overflow: hidden; }
 
 #timeline { grid-area: time; background: var(--panel); display: grid; grid-template-rows: 38px minmax(0, 1fr); position: relative; min-width: 0; }
@@ -119,6 +120,7 @@ summary::before { content: ""; border: 4px solid transparent; border-left: 5px s
 .lane { position: relative; flex: 1; touch-action: none; }
 .clip { position: absolute; top: 2px; bottom: 2px; border-radius: 3px; border: 1px solid #0009; overflow: hidden; cursor: default; display: flex; align-items: center; gap: 6px; padding: 0 7px; white-space: nowrap; user-select: none; color: #fff; }
 .clip.image { background: var(--video); } .clip.video { background: #3a5f86; } .clip.text { background: var(--title); font-size: 19px; } .clip.audio { background: var(--audio); align-items: start; }
+.clip.adjust { background: #6b6248; } .clip .trans { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(to bottom right, #ffffff80 50%, #0006 50%); border-right: 1px solid #fff9; pointer-events: none; }
 .clip.sel { border: 2px solid var(--play); z-index: 2; } .clip.off { filter: grayscale(1) brightness(.6); } .clip.missing { background: #7d2a22; }
 .clip img { height: 36px; max-width: 48px; object-fit: contain; pointer-events: none; } .clip span { overflow: hidden; text-overflow: ellipsis; pointer-events: none; position: relative; } .clip.audio span { font-size: 11px; background: #123322cc; padding: 0 4px; border-radius: 2px; margin-top: 2px; z-index: 1; }
 .clip canvas, .fades { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; } .clip canvas { top: 14px; height: calc(100% - 16px); } .fades path { fill: #0008; }

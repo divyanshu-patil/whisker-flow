@@ -1,13 +1,15 @@
 import type { CanvasSink } from 'mediabunny';
 
 export type AnimName = 'none' | 'blur' | 'fade' | 'pop' | 'zoom' | 'rise' | 'whipL' | 'whipR' | 'drop' | 'bounce' | 'spin';
-export type LoopName = 'none' | 'float' | 'pulse' | 'wiggle' | 'sway' | 'jitter' | 'shake' | 'spin';
+export type LoopName = 'none' | 'float' | 'pulse' | 'wiggle' | 'sway' | 'jitter' | 'shake' | 'spin' | 'beat';
+export type TransName = 'none' | 'dissolve' | 'flash' | 'black' | 'push' | 'pushUp' | 'zoom' | 'spin' | 'blur';
+export type Ease = 'smooth' | 'linear' | 'in' | 'out' | 'back' | 'hold';
 export type Reveal = 'word' | 'letter' | 'single' | 'karaoke' | 'all';
 export type Pose = Partial<Record<'x' | 'y' | 's' | 'r' | 'a' | 'b', number>>; // offset, scale, rotation, alpha, blur
 
 export interface Word { w: string; t: number; br?: boolean; color?: string; size?: number } // t: seconds after the clip starts; br: line break follows; size: 1 is normal
-export interface Keyframe { t: number; v: number }
-export type Animatable = 'x' | 'y' | 'size' | 'rot' | 'opacity' | 'volume';
+export interface Keyframe { t: number; v: number; e?: Ease } // e: curve from here to the next one, smooth if missing
+export type Animatable = 'x' | 'y' | 'size' | 'rot' | 'opacity' | 'volume' | 'speed';
 export type Blend = 'source-over' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'darken' | 'lighten' | 'color-dodge' | 'difference';
 
 interface BaseClip { id: string; track: string; start: number; dur: number; off: boolean;
@@ -25,6 +27,11 @@ export interface VisualClip extends BaseClip {
 }
 export interface ImageClip extends VisualClip {
   type: 'image'; asset: string; // a picture or a video
+  below?: boolean; // adjustment clip: its picture is everything on the layers under it
+  trans: { type: TransName; dur: number }; // how it takes over from the clip before it on the track
+  backdrop: boolean; // fill the frame behind it with a blurred copy
+  effects: { blur: number; glow: number; split: number; grain: number; vignette: number; warm: number };
+  key: { on: boolean; color: string; range: number; soft: number }; // green screen
   flip: boolean; radius: number;
   crop: { l: number; t: number; r: number; b: number };
   fx: { brightness: number; contrast: number; saturate: number; hue: number; grayscale: number; sepia: number };

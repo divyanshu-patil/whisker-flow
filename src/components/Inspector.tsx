@@ -1,8 +1,9 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
-import { ANIMS, BLENDS, clipText, LOOPS, newClip, REVEALS, setClipText, spreadWords, valueAt } from '../engine.ts';
+import { ANIMS, BLENDS, clipText, EASES, LOOPS, newClip, REVEALS, setClipText, span, spreadWords, TRANS, valueAt } from '../engine.ts';
 import { nearestWeight, weightsOf } from '../fonts.ts';
-import { applyLayout, edit, editOne, fitFrame, isLocked, isVideo, linked, localTime, markBeats, mediaDur, normalize, onTick, read, replaceImage, selected, setSpeed, setTiming, setUi, twins, useStore } from '../store.ts';
-import type { Animatable, AudioClip, ImageClip, Project, TextClip } from '../types.ts';
+import { RAMPS, TEXT_STYLES } from '../styles.ts';
+import { applyLayout, applyStyle, deleteStyle, edit, editOne, fitFrame, hasCut, isLocked, isPicture, isVideo, keysHere, linked, localTime, markBeats, mediaDur, myStyles, normalize, onTick, read, replaceImage, saveStyle, selected, setEase, setRamp, setSpeed, setTiming, setUi, transitionEverywhere, twins, useStore } from '../store.ts';
+import type { Animatable, AudioClip, Ease, ImageClip, Project, TextClip } from '../types.ts';
 import { Check, Choice, Color, Num, Section, TimeField } from './controls.tsx';
 import FontPicker from './FontPicker.tsx';
 
@@ -47,11 +48,21 @@ const pct = [(v: number) => v * 100, (v: number) => v / 100] as const;
 
 const toDb = (v: number) => (v <= 0.001 ? -60 : 20 * Math.log10(v)), fromDb = (v: number) => (v <= -60 ? 0 : 10 ** (v / 20));
 
-const Speed = ({ c }: { c: AudioClip | ImageClip }) => <Num label="Speed" min={25} max={400} unit="%" value={c.speed * 100} def={100} set={v => setSpeed(c, v / 100)} />;
+// Without keyframes a new speed changes the clip's length. With them it sets the speed at the playhead and the length stays.
+const Speed = ({ c }: { c: AudioClip | ImageClip }) => {
+  const ramped = !!c.keys.speed?.length, filmed = isVideo(c) || (c.type === 'audio' && !!c.link), v = valueAt(c, 'speed', localTime(c)) * 100;
+  return (
+    <>
+      <Num label="Speed" min={ramped ? 5 : 25} max={ramped ? 1000 : 400} unit="%" value={v} def={ramped ? undefined : 100} set={v => (ramped ? edit(c, 'speed', v / 100) : setSpeed(c, v / 100))} keys={filmed ? { clip: c, param: 'speed' } : undefined} />
+      {isVideo(c) && <Choice label="Speed ramp" value={ramped ? 'own' : ''} options={[['', 'None'], ...(ramped ? [['own', 'Set by keyframes'] as [string, string]] : []), ...Object.keys(RAMPS).map((k): [string, string] => [k, k])]}
+        set={k => { if (c.type === 'image' && k !== 'own') setRamp(c, RAMPS[k] ?? null); }} />}
+    </>
+  );
+};
 
 // Show or play a different part of the file without moving the clip.
 const Slip = ({ c }: { c: AudioClip | ImageClip }) => {
-  const slack = Math.max(0, mediaDur(c) - c.dur * c.speed);
+  const slack = Math.max(0, mediaDur(c) - span(c, c.dur));
   return <Num label="Slip" min={0} max={+Math.max(slack, 0.01).toFixed(2)} step={0.05} unit=" s" value={c.offset} set={v => editOne(() => twins(c).forEach(o => (o.offset = Math.min(v, slack))))} />;
 };
 
@@ -88,10 +99,26 @@ const Words = ({ c }: { c: TextClip }) => {
   return <textarea rows={2} aria-label="Text" value={draft ?? clipText(c)} onBlur={() => setDraft(null)} onChange={e => { const text = e.target.value; setDraft(text); editOne(() => setClipText(c, text)); }} />;
 };
 
+const Styles = ({ c }: { c: TextClip }) => {
+  const [name, setName] = useState<string | null>(null), mine = myStyles();
+  const save = () => { if (name?.trim()) saveStyle(c, name.trim()); setName(null); };
+  return (
+    <Section title="Styles">
+      <div className="styles">
+        {Object.entries(TEXT_STYLES).map(([k, look]) => <button key={k} onClick={() => applyStyle(c, look)}>{k}</button>)}
+        {Object.entries(mine).map(([k, look]) => <span key={k} className="mine"><button onClick={() => applyStyle(c, look)}>{k}</button><button aria-label={`Delete style ${k}`} title="Delete this style" onClick={() => deleteStyle(k)}>×</button></span>)}
+      </div>
+      {name === null ? <button onClick={() => setName('')}>Save this style</button>
+        : <div className="row"><input className="grow" type="text" autoFocus aria-label="Style name" placeholder="Name" value={name} onChange={e => setName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setName(null); }} /><button disabled={!name.trim()} onClick={save}>Save</button></div>}
+    </Section>
+  );
+};
+
 const TitlePanel = ({ c }: { c: TextClip }) => {
   const b = binder(c), [picking, setPicking] = useState(false);
   return (
     <>
+      <Styles c={c} />
       <Section title="Text">
         <Words c={c} key={c.id} />
         <button id="fontbtn" style={{ fontFamily: `"${c.font}"` }} onClick={() => setPicking(true)} title="Choose a Google font">{c.font}</button>
@@ -171,11 +198,25 @@ const LookPanel = ({ c }: { c: ImageClip }) => {
         <Num label="Greyscale" min={0} max={100} {...b.num('fx.grayscale')} />
         <Num label="Sepia" min={0} max={100} {...b.num('fx.sepia')} />
       </Section>
-      <Section title="Source">
+      <Section title="Effects" reset={b.reset('effects')}>
+        <Num label="Glow" min={0} max={100} {...b.num('effects.glow')} />
+        <Num label="Blur" min={0} max={100} {...b.num('effects.blur')} />
+        <Num label="RGB split" min={0} max={100} {...b.num('effects.split')} />
+        <Num label="Film grain" min={0} max={100} {...b.num('effects.grain')} />
+        <Num label="Vignette" min={0} max={100} {...b.num('effects.vignette')} />
+        <Num label="Warmth" min={-100} max={100} {...b.num('effects.warm')} />
+      </Section>
+      {!c.below && <Section title="Green screen" reset={b.reset('key')} open={c.key.on}>
+        <Check label="Remove" {...b.bool('key.on')} />
+        <Color label="Screen colour" {...b.str('key.color')} />
+        <Num label="Range" min={0} max={100} {...b.num('key.range')} />
+        <Num label="Softness" min={0} max={100} {...b.num('key.soft')} />
+      </Section>}
+      {!c.below && <Section title="Source">
         <Speed c={c} />
         {isVideo(c) ? <Slip c={c} /> : <button onClick={() => file.current!.click()}>Replace image</button>}
         <input ref={file} type="file" accept="image/*" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void replaceImage(c, f); e.target.value = ''; }} />
-      </Section>
+      </Section>}
     </>
   );
 };
@@ -192,6 +233,14 @@ const AnimationPanel = ({ c }: { c: TextClip | ImageClip }) => {
             <Num label="Duration" min={0.02} max={1.5} step={0.01} unit=" s" {...b.num('unit.dur')} />
           </>}
           {['word', 'letter'].includes(c.reveal) && <Check label="Re-centre" {...b.bool('flow')} />}
+        </Section>
+      )}
+      {c.type === 'image' && !c.below && (
+        <Section title="Transition from the clip before" reset={b.reset('trans')}>
+          <Choice label="Transition" {...b.str('trans.type')} options={names(TRANS)} />
+          {c.trans.type !== 'none' && <Num label="Duration" min={0.1} max={2} step={0.05} unit=" s" {...b.num('trans.dur')} />}
+          {!hasCut(c) && c.trans.type !== 'none' && <p className="hint">No clip touches the start of this one, so it arrives over the layers below.</p>}
+          <button onClick={() => transitionEverywhere(c)}>Use on every cut of this track</button>
         </Section>
       )}
       <Section title="Clip in and out" reset={b.reset('in', 'out')}>
@@ -219,12 +268,13 @@ const TransformPanel = ({ c, p }: { c: TextClip | ImageClip; p: Project }) => {
     && <Num label={label} min={0} max={95} unit="%" value={c.crop[side]} def={0} set={v => editOne(() => (c.crop[side] = Math.min(v, 95 - c.crop[opposite])))} />;
   return (
     <>
-      <Section title="Transform" reset={() => { for (const k of ['x', 'y', 'size', 'rot'] as const) { editOne(() => { delete c.keys[k]; }); edit(c, k, DEFAULTS[c.type][k]); } if (c.type === 'image' && isVideo(c)) fitFrame(c, 'fill'); }}>
-        <Num label={c.type === 'text' ? 'Size' : 'Zoom'} min={20} max={c.type === 'text' ? 600 : isVideo(c) ? 6000 : 2500} {...anim('size')} />
+      <Section title="Transform" reset={() => { for (const k of ['x', 'y', 'size', 'rot'] as const) { editOne(() => { delete c.keys[k]; }); edit(c, k, DEFAULTS[c.type][k]); } if (c.type === 'image' && !isPicture(c)) fitFrame(c, 'fill'); }}>
+        <Num label={c.type === 'text' ? 'Size' : 'Zoom'} min={20} max={c.type === 'text' ? 600 : isPicture(c) ? 2500 : 6000} {...anim('size')} />
         <Num label="Position X" min={-p.w} max={p.w} {...anim('x', v => (v - 0.5) * p.w, v => v / p.w + 0.5)} />
         <Num label="Position Y" min={-p.h} max={p.h} {...anim('y', v => (0.5 - v) * p.h, v => 0.5 - v / p.h)} />
         <Num label="Rotation" min={-360} max={360} unit="°" {...anim('rot')} />
         {c.type === 'image' && <div className="f"><span>Frame</span><div className="row wide"><button onClick={() => fitFrame(c, 'fill')} title="Cover the whole frame, cutting off what does not fit">Fill</button><button onClick={() => fitFrame(c, 'fit')} title="Show the whole picture">Fit</button></div></div>}
+        {c.type === 'image' && !c.below && <Check label="Backdrop" {...b.bool('backdrop')} />}
         {c.type === 'image' && <Check label="Flip" {...b.bool('flip')} />}
       </Section>
       {c.type === 'image' && <Section title="Cropping" open={false} reset={() => editOne(() => (c.crop = { l: 0, t: 0, r: 0, b: 0 }))}>{crop('Crop left', 'l', 'r')}{crop('Crop right', 'r', 'l')}{crop('Crop top', 't', 'b')}{crop('Crop bottom', 'b', 't')}</Section>}
@@ -242,8 +292,8 @@ const Inspector = () => {
   const animated = !!c && Object.keys(c.keys).length > 0;
   useEffect(() => (animated ? onTick(() => { if (!S.playing) refresh(); }) : undefined), [animated]); // show the value under the playhead
 
-  const lyric = c?.type === 'text' && c.lyric, scope = lyric ? 'allLyrics' : c?.type === 'image' && !isVideo(c) ? 'allImages' : null;
-  const asset = c && c.type !== 'text' ? S.assets.get(c.asset)?.name : null;
+  const lyric = c?.type === 'text' && c.lyric, scope = lyric ? 'allLyrics' : c && isPicture(c) ? 'allImages' : null;
+  const asset = c && c.type !== 'text' ? (c.type === 'image' && c.below ? 'Adjustment, changes every layer under it' : S.assets.get(c.asset)?.name) : null, here = c ? keysHere(c) : [];
   return (
     <aside id="right" className="panel">
       <div className="tabs" role="tablist">{tabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>{t}</button>)}</div>
@@ -256,6 +306,7 @@ const Inspector = () => {
             <TimeField label="End" value={c.start + c.dur} set={t => setTiming(c, 'end', t)} />
             <TimeField label="Duration" value={c.dur} set={t => setTiming(c, 'dur', t)} />
           </fieldset>
+          {here.length > 0 && <Choice label="Keyframe" value={c.keys[here[0][0]]![here[0][1]].e ?? 'smooth'} options={names(EASES)} set={v => setEase(c, v as Ease)} />}
         </div>
       )}
       <fieldset className="scroll" key={`${c?.type}-${tab}`} disabled={!!c && isLocked(c)}>

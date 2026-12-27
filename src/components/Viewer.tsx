@@ -67,7 +67,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
     const [x0, y0] = at(e), handle = (e.target as HTMLElement).dataset.h;
     let c = handle ? current() : undefined;
     if (!c) {
-      c = stack(p, S.time).reverse().find(c => { const b = !isLocked(c) && bounds(ctx, c, S.time, S.assets); return b && inside(b, x0, y0); });
+      c = stack(p, S.time).reverse().find(c => { const b = !isLocked(c) && !(c.type === 'image' && c.below) && isActive(c, S.time) && bounds(ctx, c, S.time, S.assets); return b && inside(b, x0, y0); });
       if (!c) return select([]);
       if (!S.sel.includes(c.id)) select([c.id]);
     }
