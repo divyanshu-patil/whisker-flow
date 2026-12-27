@@ -41,7 +41,9 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
   useStore();
   const p = S.project, { pps } = S, [height, setHeight] = useState(330), [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null), [dropAt, setDropAt] = useState<number | null>(null), [newLayer, setNewLayer] = useState<Track['kind'] | null>(null);
   const scroll = useRef<HTMLDivElement>(null), lanes = useRef<HTMLDivElement>(null), head = useRef<HTMLDivElement>(null), top = useRef<SVGSVGElement>(null), last = useRef(pps);
-  const end = Math.max(projectEnd(p), contentEnd(p)), width = Math.max((end + 4) * pps, timelineView.width);
+  const held = useRef<number | null>(null); // the width during a drag: it may grow but not shrink, or the clip would run away from the pointer
+  const end = Math.max(projectEnd(p), contentEnd(p)), width = Math.max((end + 4) * pps, timelineView.width, held.current ?? 0);
+  if (held.current !== null) held.current = width;
 
   const tick = () => {
     const x = S.time * S.pps, el = scroll.current!, seen = el.clientWidth - HEAD;
@@ -70,19 +72,36 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
     return best;
   };
 
+  // Follow a drag, and scroll while the pointer is held near the left or right end. Further out is faster.
+  const pull = (e: ReactPointer, move: (e: PointerEvent) => void, done: () => void) => {
+    const el = scroll.current!; let at: PointerEvent | null = null, lo = e.clientX, hi = lo, last = performance.now(), raf = 0;
+    held.current = 0;
+    const step = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000), r = el.getBoundingClientRect(); last = now; raf = requestAnimationFrame(step);
+      if (!at) return;
+      // a drag that starts near an end only scrolls once it heads that way
+      const over = Math.max(0, at.clientX - Math.max(r.right - 40, lo + 4)) + Math.min(0, at.clientX - Math.min(r.left + HEAD + 40, hi - 4)), was = el.scrollLeft;
+      if (!over) return;
+      el.scrollLeft += Math.sign(over) * Math.max(1, Math.min(100, Math.abs(over)) * 15 * dt);
+      if (el.scrollLeft !== was) move(at);
+    };
+    raf = requestAnimationFrame(step);
+    follow(ev => { at = ev; lo = Math.min(lo, ev.clientX); hi = Math.max(hi, ev.clientX); move(ev); }, () => { cancelAnimationFrame(raf); held.current = null; done(); emit(); });
+  };
+
   const scrub = (e: ReactPointer) => {
     if (e.button || S.tap) return;
     e.preventDefault();
     const was = S.playing, go = (ev: { clientX: number }) => { const t = Math.max(0, timeAt(ev.clientX)); seek(t + snapBy([t], [], false)); };
     if (was) pause();
-    go(e); follow(go, () => { emit(); if (was) void play(); });
+    go(e); pull(e, go, () => { emit(); if (was) void play(); });
   };
 
   const dragEnd = (e: ReactPointer) => {
     if (e.button || S.tap) return;
     e.preventDefault(); e.stopPropagation();
     const off = timeAt(e.clientX) - p.end!, was = p.end!;
-    follow(ev => {
+    pull(e, ev => {
       const t = timeAt(ev.clientX) - off;
       delete p.end; // or it would snap to itself
       p.end = Math.max(1 / p.fps, toFrame(t + snapBy([t]))); emit();
@@ -104,7 +123,7 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
     const { edge, fade } = (e.target as HTMLElement).dataset, x0 = e.clientX, y0 = e.clientY, s0 = scroll.current!.scrollLeft;
     const orig = new Map(selected().filter(k => !isLocked(k)).map((k): [Clip, Clip] => [k, structuredClone(k)])), me = orig.get(c)!, ends = edge === 'l' || edge === 'r' ? trimGroup(c, edge) : [], first = Math.min(...[...orig.values()].map(o => o.start));
     let moved = false, beyond = false;
-    follow(ev => {
+    pull(e, ev => {
       const px = ev.clientX - x0 + scroll.current!.scrollLeft - s0;
       if (!moved && Math.abs(px) < 3 && Math.abs(ev.clientY - y0) < 8) return;
       if (!moved && ev.altKey && !edge && !fade) p.clips.push(...copies([...orig.values()])); // Option-drag leaves a copy behind
@@ -137,10 +156,10 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
     if (e.button || S.tap) return;
     e.preventDefault(); (document.activeElement as HTMLElement | null)?.blur();
     const keep = e.shiftKey ? S.sel : [], [x0, y0] = [e.clientX, e.clientY];
-    const t0 = timeAt(e.clientX); let boxed = false;
+    const t0 = timeAt(e.clientX), s0 = scroll.current!.scrollLeft; let boxed = false;
     select(keep);
-    follow(ev => {
-      const l = Math.min(x0, ev.clientX), t = Math.min(y0, ev.clientY), r = Math.max(x0, ev.clientX), b = Math.max(y0, ev.clientY), o = lanes.current!.getBoundingClientRect();
+    pull(e, ev => {
+      const from = x0 - scroll.current!.scrollLeft + s0, l = Math.min(from, ev.clientX), t = Math.min(y0, ev.clientY), r = Math.max(from, ev.clientX), b = Math.max(y0, ev.clientY), o = lanes.current!.getBoundingClientRect();
       if (r - l < 4 && b - t < 4) return;
       boxed = true;
       setMarquee({ x: l - o.left, y: t - o.top, w: r - l, h: b - t });
