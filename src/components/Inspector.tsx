@@ -1,9 +1,10 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
-import { ANIMS, BLENDS, clipText, EASES, LOOPS, newClip, REVEALS, setClipText, span, spreadWords, TRANS, valueAt } from '../engine.ts';
+import { ANIMS, BLENDS, clipText, EASES, LOOPS, MASKS, newClip, REVEALS, setClipText, span, spreadWords, toOwn, TRANS, valueAt } from '../engine.ts';
+import { EFFECT_NAMES, EFFECTS } from '../fx.ts';
 import { nearestWeight, weightsOf } from '../fonts.ts';
-import { RAMPS, TEXT_STYLES } from '../styles.ts';
-import { applyLayout, applyStyle, deleteStyle, edit, editOne, fitFrame, hasCut, isLocked, isPicture, isVideo, keysHere, linked, localTime, markBeats, mediaDur, myStyles, normalize, onTick, read, replaceImage, saveStyle, selected, setEase, setRamp, setSpeed, setTiming, setUi, transitionEverywhere, twins, useStore } from '../store.ts';
-import type { Animatable, AudioClip, Ease, ImageClip, Project, TextClip } from '../types.ts';
+import { EFFECT_SETS, RAMPS, TEXT_STYLES } from '../styles.ts';
+import { applyLayout, applyStyle, copyMotion, deleteStyle, edit, editOne, editWords, fitFrame, hasCut, isLocked, isPicture, isVideo, keysHere, linked, localTime, lyricClips, markBeats, mediaDur, motions, myStyles, normalize, onTick, pickedWords, PLACES, placeIn, previewClip, read, replaceImage, saveStyle, select, selected, separatePicked, setCrop, setEase, setEffects, setRamp, setSpeed, setTiming, setUi, toAllLyrics, toggleCrop, transitionEverywhere, twins, useStore } from '../store.ts';
+import type { Animatable, AudioClip, Ease, EffectName, ImageClip, Motion, Project, TextClip, VisualClip } from '../types.ts';
 import { Check, Choice, Color, Num, Section, TimeField } from './controls.tsx';
 import FontPicker from './FontPicker.tsx';
 
@@ -99,6 +100,70 @@ const Words = ({ c }: { c: TextClip }) => {
   return <textarea rows={2} aria-label="Text" value={draft ?? clipText(c)} onBlur={() => setDraft(null)} onChange={e => { const text = e.target.value; setDraft(text); editOne(() => setClipText(c, text)); }} />;
 };
 
+const CURVES = names(EASES).filter(([k]) => k !== 'hold');
+// One animation: pick a preset, tune it, or build one from scratch and keep it. set takes a setting like 'dur' or 'own.x', or '' for the whole animation.
+const MotionFields = ({ label, m, set, gap, small }: { label: string; m: Motion; set: (path: string, v: unknown) => void; gap?: boolean; small?: boolean }) => {
+  const [name, setName] = useState<string | null>(null), mine = motions.all(), same = Object.keys(mine).find(k => JSON.stringify(mine[k]) === JSON.stringify(m));
+  const n = (path: string) => ({ value: read(m, path) as number, set: (v: number) => set(path, v) });
+  const save = () => { if (name?.trim()) motions.save(name.trim(), m); setName(null); };
+  return (
+    <>
+      <Choice label={label} value={same ? `my:${same}` : m.type} options={[...names(ANIMS).filter(([k]) => k !== 'own'), ['own', 'Custom'], ...Object.keys(mine).map((k): [string, string] => [`my:${k}`, `★ ${k}`])]}
+        set={v => (v.startsWith('my:') ? set('', mine[v.slice(3)]) : v === 'own' ? set('', toOwn({ ...m, type: 'none' }, 1)) : set('type', v))} />
+      {m.type !== 'none' && <>
+        <Num label="Duration" min={0.02} max={2} step={0.01} unit=" s" {...n('dur')} />
+        <Num label="Strength" min={0} max={300} unit="%" def={100} value={(m.amount ?? 1) * 100} set={v => set('amount', v / 100)} />
+        <Choice label="Curve" value={m.ease ?? 'linear'} options={CURVES} set={v => set('ease', v)} />
+        {gap && <Num label="Letter delay" min={0} max={0.3} step={0.005} unit=" s" def={0.05} {...n('gap')} />}
+        {m.type === 'own' ? <>
+          <p className="hint">Where it starts from, or goes to on the way out:</p>
+          <Num label="Move X" min={-1000} max={1000} def={0} {...n('own.x')} />
+          <Num label="Move Y" min={-1000} max={1000} def={0} {...n('own.y')} />
+          <Num label="Own heights" min={-200} max={200} unit="%" def={0} value={m.own!.h * 100} set={v => set('own.h', v / 100)} />
+          <Num label="Scale" min={0} max={500} unit="%" def={100} value={m.own!.s * 100} set={v => set('own.s', v / 100)} />
+          <Num label="Stretch X" min={-300} max={300} unit="%" def={100} value={m.own!.sx * 100} set={v => set('own.sx', v / 100)} />
+          <Num label="Stretch Y" min={-300} max={300} unit="%" def={100} value={m.own!.sy * 100} set={v => set('own.sy', v / 100)} />
+          <Num label="Rotation" min={-360} max={360} unit="°" def={0} {...n('own.r')} />
+          <Num label="Lean" min={-70} max={70} unit="°" def={0} {...n('own.skew')} />
+          <Num label="Blur" min={0} max={80} def={0} {...n('own.b')} />
+          <Num label="Opacity" min={0} max={100} unit="%" def={100} value={m.own!.a * 100} set={v => set('own.a', v / 100)} />
+          <Check label="Hide outside" value={m.own!.cut} set={v => set('own.cut', v)} />
+          {same ? <button onClick={() => motions.drop(same)}>Delete “{same}” from my animations</button> : name === null ? <button onClick={() => setName('')}>Save to my animations</button>
+            : <div className="row"><input className="grow" type="text" autoFocus aria-label="Animation name" placeholder="Name" value={name} onChange={e => setName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setName(null); }} /><button disabled={!name.trim()} onClick={save}>Save</button></div>}
+        </> : <button title="Turn this preset into a custom animation, so you can change every part of it" onClick={() => set('', toOwn(m, small ? 0.12 : 1))}>Customise</button>}
+      </>}
+    </>
+  );
+};
+const motionOf = (c: TextClip | ImageClip, path: string) => ({ m: read(c, path) as Motion, set: (k: string, v: unknown) => edit(c, k ? `${path}.${k}` : path, v) });
+
+// Settings for the picked words only.
+const WordPanel = ({ c, words }: { c: TextClip; words: number[] }) => {
+  const w = c.words[words[0]], on = (side: 'in' | 'out') => {
+    const base = side === 'in' ? c.unit : c.leave;
+    return { m: w[side] ?? base, set: (k: string, v: unknown) => editWords(o => { // a word starts from the animation of its line
+      const m = structuredClone(o[side] ?? base) as unknown as Record<string, unknown>;
+      if (!k) { o[side] = structuredClone(v) as Motion; return; }
+      const [a, b] = k.split('.'); if (b) (m[a] as Record<string, unknown>)[b] = v; else m[a] = v;
+      o[side] = m as unknown as Motion;
+    }) };
+  };
+  return (
+    <>
+      <Section title="Words">
+        <p className="hint">Press words to pick them. Changes here apply to the picked words only.</p>
+        <div className="styles">{c.words.map((k, i) => <button key={i} aria-pressed={words.includes(i)} className={words.includes(i) ? 'on' : ''} onClick={() => { const next = words.includes(i) ? words.filter(j => j !== i) : [...words, i].sort((a, b) => a - b); if (next.length) setUi({ words: next }); }}>{k.w}</button>)}</div>
+        <Color label="Colour" value={w.color ?? c.color} set={v => editWords(o => (o.color = v))} />
+        <Num label="Size" min={20} max={600} unit="%" def={100} value={(w.size ?? 1) * 100} set={v => editWords(o => (o.size = v / 100))} />
+        <button onClick={separatePicked} title="Put these words on their own line and size the lines of this lyric to fill the lyric box">Make separate</button>
+      </Section>
+      <Section title="These words in"><MotionFields label="Animation" small gap={c.reveal === 'letter'} {...on('in')} /></Section>
+      <Section title="These words out"><MotionFields label="Animation" small gap {...on('out')} /></Section>
+      <div className="pad row wrap"><button onClick={() => previewClip(c)}>Play this line</button><button onClick={() => editWords(o => { delete o.in; delete o.out; delete o.color; delete o.size; })}>Clear word settings</button></div>
+    </>
+  );
+};
+
 const Styles = ({ c }: { c: TextClip }) => {
   const [name, setName] = useState<string | null>(null), mine = myStyles();
   const save = () => { if (name?.trim()) saveStyle(c, name.trim()); setName(null); };
@@ -132,6 +197,7 @@ const TitlePanel = ({ c }: { c: TextClip }) => {
         <Choice label="Case" {...b.str('caps')} options={[['none', 'As typed'], ['upper', 'UPPERCASE'], ['lower', 'lowercase']]} />
         <Num label="Tracking" min={-20} max={60} {...b.num('spacing')} />
         <Num label="Line spacing" min={0.6} max={2.5} step={0.05} {...b.num('leading')} />
+        <Num label="Curve" min={-100} max={100} {...b.num('curve')} />
         <Num label="Max width" min={10} max={100} unit="%" {...b.num('wrap', ...pct)} />
       </Section>
       <Section title="Words" open={false}>
@@ -146,7 +212,7 @@ const TitlePanel = ({ c }: { c: TextClip }) => {
         ))}
         <div className="row wrap">
           <button onClick={() => editOne(() => spreadWords(c.words, c.dur))}>Spread evenly</button>
-          <button onClick={() => editOne(() => c.words.forEach(w => { delete w.color; delete w.size; }))}>Clear word styles</button>
+          <button onClick={() => editOne(() => c.words.forEach(w => { delete w.color; delete w.size; delete w.in; delete w.out; }))}>Clear word styles</button>
         </div>
       </Section>
       <Section title="Outline" reset={b.reset('border')} open={c.border.w > 0}>
@@ -156,10 +222,12 @@ const TitlePanel = ({ c }: { c: TextClip }) => {
       <Section title="Background box" reset={b.reset('box')} open={c.box.a > 0}>
         <Num label="Opacity" min={0} max={100} unit="%" {...b.num('box.a', ...pct)} />
         <Color label="Colour" {...b.str('box.color')} />
+        {c.lyric && <Check label="Same for all" {...b.bool('box.same')} />}
         <Num label="Padding" min={0} max={150} {...b.num('box.pad')} />
         <Num label="Corner radius" min={0} max={150} {...b.num('box.radius')} />
       </Section>
       <Shadow c={c} />
+      <Effects c={c} />
       {picking && <FontPicker clip={c} close={() => setPicking(false)} choose={f => { edit(c, 'weight', nearestWeight(f, c.weight)); edit(c, 'font', f); setPicking(false); }} />}
     </>
   );
@@ -174,6 +242,21 @@ const Shadow = ({ c }: { c: TextClip | ImageClip }) => {
       <Num label="Offset X" min={-100} max={100} {...b.num('shadow.x')} />
       <Num label="Offset Y" min={-100} max={100} {...b.num('shadow.y')} />
       <Color label="Colour" {...b.str('shadow.color')} />
+    </Section>
+  );
+};
+
+const GROUPS = [...new Set(EFFECT_NAMES.map(k => EFFECTS[k][1]))];
+const Effects = ({ c }: { c: TextClip | ImageClip }) => {
+  const b = binder(c), [shown, setShown] = useState<EffectName[]>([]), on = EFFECT_NAMES.filter(k => c.effects[k] || shown.includes(k)); // one dragged to 0 stays until the panel closes
+  const flip = (k: EffectName) => { const off = on.includes(k); setShown(off ? shown.filter(s => s !== k) : [...shown, k]); edit(c, `effects.${k}`, off ? 0 : ['invert', 'duotone', 'thermal', 'neon', 'sketch', 'film'].includes(k) ? 100 : 50); };
+  return (
+    <Section title="Effects" reset={() => { setShown([]); setEffects(c, {}); }}>
+      <div className="styles">{Object.entries(EFFECT_SETS).map(([k, [set, move]]) => <button key={k} onClick={() => { setShown([]); setEffects(c, set, move); }}>{k}</button>)}</div>
+      {on.map(k => <Num key={k} label={EFFECTS[k][0]} min={k === 'warm' ? -100 : 0} max={100} {...b.num(`effects.${k}`)} />)}
+      {on.includes('duotone') && <><Color label="Dark parts" {...b.str('tone.dark')} /><Color label="Light parts" {...b.str('tone.light')} /></>}
+      {on.length > 0 && <Choice label="Strength" value={c.fxMove} set={v => edit(c, 'fxMove', v as VisualClip['fxMove'])} options={[['steady', 'Steady'], ['beat', 'Hits on the beat'], ['up', 'Builds up'], ['down', 'Fades away']]} />}
+      {GROUPS.map(g => <div key={g} className="fxgroup"><span>{g}</span><div className="styles">{EFFECT_NAMES.filter(k => EFFECTS[k][1] === g).map(k => <button key={k} aria-pressed={on.includes(k)} className={on.includes(k) ? 'on' : ''} onClick={() => flip(k)}>{EFFECTS[k][0]}</button>)}</div></div>)}
     </Section>
   );
 };
@@ -198,13 +281,17 @@ const LookPanel = ({ c }: { c: ImageClip }) => {
         <Num label="Greyscale" min={0} max={100} {...b.num('fx.grayscale')} />
         <Num label="Sepia" min={0} max={100} {...b.num('fx.sepia')} />
       </Section>
-      <Section title="Effects" reset={b.reset('effects')}>
-        <Num label="Glow" min={0} max={100} {...b.num('effects.glow')} />
-        <Num label="Blur" min={0} max={100} {...b.num('effects.blur')} />
-        <Num label="RGB split" min={0} max={100} {...b.num('effects.split')} />
-        <Num label="Film grain" min={0} max={100} {...b.num('effects.grain')} />
-        <Num label="Vignette" min={0} max={100} {...b.num('effects.vignette')} />
-        <Num label="Warmth" min={-100} max={100} {...b.num('effects.warm')} />
+      <Effects c={c} />
+      <Section title="Mask" reset={b.reset('mask')} open={c.mask.type !== 'none'}>
+        <Choice label="Shape" {...b.str('mask.type')} options={names(MASKS)} />
+        {c.mask.type !== 'none' && <>
+          <Num label="Size" min={1} max={300} unit="%" {...b.num('mask.size')} />
+          <Num label="Position X" min={-100} max={100} {...b.num('mask.x')} />
+          <Num label="Position Y" min={-100} max={100} {...b.num('mask.y')} />
+          <Num label="Rotation" min={-180} max={180} unit="°" {...b.num('mask.turn')} />
+          <Num label="Soft edge" min={0} max={100} {...b.num('mask.soft')} />
+          <Check label="Invert" {...b.bool('mask.flip')} />
+        </>}
       </Section>
       {!c.below && <Section title="Green screen" reset={b.reset('key')} open={c.key.on}>
         <Check label="Remove" {...b.bool('key.on')} />
@@ -228,26 +315,23 @@ const AnimationPanel = ({ c }: { c: TextClip | ImageClip }) => {
       {c.type === 'text' && (
         <Section title="Lyric reveal" reset={b.reset('reveal', 'unit', 'flow')}>
           <Choice label="Reveal" {...b.str('reveal')} options={names(REVEALS)} />
-          {perPart && <>
-            <Choice label={c.reveal === 'letter' ? 'Each letter' : 'Each word'} {...b.str('unit.type')} options={names(ANIMS)} />
-            <Num label="Duration" min={0.02} max={1.5} step={0.01} unit=" s" {...b.num('unit.dur')} />
-          </>}
           {['word', 'letter'].includes(c.reveal) && <Check label="Re-centre" {...b.bool('flow')} />}
+          <div className="row wrap"><button onClick={() => previewClip(c)}>Play this line</button><button title="Give every other text in the project this animation" onClick={() => copyMotion(c)}>Copy to all text</button></div>
         </Section>
       )}
-      {c.type === 'image' && !c.below && (
-        <Section title="Transition from the clip before" reset={b.reset('trans')}>
+      {c.type === 'text' && perPart && <Section title={c.reveal === 'letter' ? 'Each letter in' : 'Each word in'} reset={b.reset('unit')}><MotionFields label="Animation" small gap={c.reveal === 'letter'} {...motionOf(c, 'unit')} /></Section>}
+      {c.type === 'text' && <Section title={c.reveal === 'letter' ? 'Each letter out' : 'Each word out'} reset={b.reset('leave')} open={c.leave.type !== 'none'}><MotionFields label="Animation" small gap {...motionOf(c, 'leave')} /></Section>}
+      {!(c.type === 'image' && c.below) && (
+        <Section title={c.type === 'text' ? 'Transition from the text before' : 'Transition from the clip before'} reset={b.reset('trans')}>
           <Choice label="Transition" {...b.str('trans.type')} options={names(TRANS)} />
           {c.trans.type !== 'none' && <Num label="Duration" min={0.1} max={2} step={0.05} unit=" s" {...b.num('trans.dur')} />}
           {!hasCut(c) && c.trans.type !== 'none' && <p className="hint">No clip touches the start of this one, so it arrives over the layers below.</p>}
           <button onClick={() => transitionEverywhere(c)}>Use on every cut of this track</button>
         </Section>
       )}
-      <Section title="Clip in and out" reset={b.reset('in', 'out')}>
-        <Choice label="In" {...b.str('in.type')} options={names(ANIMS)} />
-        {c.in.type !== 'none' && <Num label="In duration" min={0.02} max={2} step={0.01} unit=" s" {...b.num('in.dur')} />}
-        <Choice label="Out" {...b.str('out.type')} options={names(ANIMS)} />
-        {c.out.type !== 'none' && <Num label="Out duration" min={0.02} max={2} step={0.01} unit=" s" {...b.num('out.dur')} />}
+      <Section title={c.type === 'text' ? 'Whole line in and out' : 'Clip in and out'} reset={b.reset('in', 'out')}>
+        <MotionFields label="In" {...motionOf(c, 'in')} />
+        <MotionFields label="Out" {...motionOf(c, 'out')} />
       </Section>
       <Section title="Continuous motion" reset={b.reset('loop', 'mblur')}>
         <Choice label="Movement" {...b.str('loop.type')} options={names(LOOPS)} />
@@ -265,7 +349,7 @@ const TransformPanel = ({ c, p }: { c: TextClip | ImageClip; p: Project }) => {
   const b = binder(c), same = (v: number) => v;
   const anim = (k: Animatable, to = same, from = same) => ({ ...b.num(k, to, from), value: to(valueAt(c, k, localTime(c))), keys: { clip: c, param: k } });
   const crop = (label: string, side: keyof ImageClip['crop'], opposite: keyof ImageClip['crop']) => c.type === 'image'
-    && <Num label={label} min={0} max={95} unit="%" value={c.crop[side]} def={0} set={v => editOne(() => (c.crop[side] = Math.min(v, 95 - c.crop[opposite])))} />;
+    && <Num label={label} min={0} max={95} unit="%" value={c.crop[side]} def={0} set={v => setCrop(c, { ...c.crop, [side]: Math.min(v, 95 - c.crop[opposite]) })} />;
   return (
     <>
       <Section title="Transform" reset={() => { for (const k of ['x', 'y', 'size', 'rot'] as const) { editOne(() => { delete c.keys[k]; }); edit(c, k, DEFAULTS[c.type][k]); } if (c.type === 'image' && !isPicture(c)) fitFrame(c, 'fill'); }}>
@@ -274,10 +358,12 @@ const TransformPanel = ({ c, p }: { c: TextClip | ImageClip; p: Project }) => {
         <Num label="Position Y" min={-p.h} max={p.h} {...anim('y', v => (0.5 - v) * p.h, v => 0.5 - v / p.h)} />
         <Num label="Rotation" min={-360} max={360} unit="°" {...anim('rot')} />
         {c.type === 'image' && <div className="f"><span>Frame</span><div className="row wide"><button onClick={() => fitFrame(c, 'fill')} title="Cover the whole frame, cutting off what does not fit">Fill</button><button onClick={() => fitFrame(c, 'fit')} title="Show the whole picture">Fit</button></div></div>}
+        {c.type === 'image' && !c.below && <Choice label="Place" value="" options={[['', 'Choose a place'], ...Object.keys(PLACES).map((k): [string, string] => [k, k])]} set={k => { if (k) placeIn(c, k); }} />}
+        {c.type === 'image' && <div className="f"><span>Crop</span><div className="row wide"><button onClick={toggleCrop}>Crop with the mouse</button></div></div>}
         {c.type === 'image' && !c.below && <Check label="Backdrop" {...b.bool('backdrop')} />}
         {c.type === 'image' && <Check label="Flip" {...b.bool('flip')} />}
       </Section>
-      {c.type === 'image' && <Section title="Cropping" open={false} reset={() => editOne(() => (c.crop = { l: 0, t: 0, r: 0, b: 0 }))}>{crop('Crop left', 'l', 'r')}{crop('Crop right', 'r', 'l')}{crop('Crop top', 't', 'b')}{crop('Crop bottom', 'b', 't')}</Section>}
+      {c.type === 'image' && <Section title="Cropping" open={false} reset={() => setCrop(c, { l: 0, t: 0, r: 0, b: 0 })}>{crop('Crop left', 'l', 'r')}{crop('Crop right', 'r', 'l')}{crop('Crop top', 't', 'b')}{crop('Crop bottom', 'b', 't')}</Section>}
       <Section title="Composite"><Choice label="Blend mode" {...b.str('blend')} options={names(BLENDS)} /><Num label="Opacity" min={0} max={100} unit="%" {...anim('opacity', ...pct)} /></Section>
     </>
   );
@@ -286,13 +372,13 @@ const TransformPanel = ({ c, p }: { c: TextClip | ImageClip; p: Project }) => {
 const TABS = { text: ['Title', 'Animation', 'Transform'], image: ['Transform', 'Look', 'Animation'], audio: ['Audio'], none: ['Timeline'] };
 
 const Inspector = () => {
-  const S = useStore(), sel = selected(), c = sel.find(o => o.id === S.sel[0]), [wanted, setTab] = useState(''), [, refresh] = useReducer((n: number) => n + 1, 0);
+  const S = useStore(), sel = selected(), picked = pickedWords(), c = picked?.c ?? sel.find(o => o.id === S.sel[0]), [wanted, setTab] = useState(''), [, refresh] = useReducer((n: number) => n + 1, 0);
   const sound = c?.type === 'image' ? linked(c).find(o => o.type === 'audio') : undefined; // a video's own audio gets a tab next to its picture
-  const tabs = [...TABS[c?.type ?? 'none'], ...(sound ? ['Audio'] : [])], tab = tabs.includes(wanted) ? wanted : tabs[0];
+  const tabs = picked ? ['Words'] : [...TABS[c?.type ?? 'none'], ...(sound ? ['Audio'] : [])], tab = tabs.includes(wanted) ? wanted : tabs[0];
   const animated = !!c && Object.keys(c.keys).length > 0;
   useEffect(() => (animated ? onTick(() => { if (!S.playing) refresh(); }) : undefined), [animated]); // show the value under the playhead
 
-  const lyric = c?.type === 'text' && c.lyric, scope = lyric ? 'allLyrics' : c && isPicture(c) ? 'allImages' : null;
+  const lyric = c?.type === 'text' && c.lyric, lines = sel.filter(o => o.type === 'text').length, all = lyric && toAllLyrics();
   const asset = c && c.type !== 'text' ? (c.type === 'image' && c.below ? 'Adjustment, changes every layer under it' : S.assets.get(c.asset)?.name) : null, here = c ? keysHere(c) : [];
   return (
     <aside id="right" className="panel">
@@ -300,7 +386,14 @@ const Inspector = () => {
       {c && (
         <div className="scope">
           <b>{sel.length > linked(c).length ? `${sel.length} clips selected` : lyric ? 'Lyric' : asset ?? 'Title'}</b>
-          {scope && <label className="row small"><input type="checkbox" checked={S[scope]} onChange={e => setUi({ [scope]: e.target.checked })} />Apply changes to all {lyric ? 'lyrics' : 'images'}</label>}
+          {c && isPicture(c) && <label className="row small"><input type="checkbox" checked={S.allImages} onChange={e => setUi({ allImages: e.target.checked })} />Apply changes to all images</label>}
+          {c.type === 'text' && (
+            <div className="seg" role="group" aria-label="Apply changes to">
+              {lyric && <button aria-pressed={all && !picked} className={all && !picked ? 'on' : ''} onClick={() => { if (lines > 1) select(lyricClips().map(o => o.id)); setUi({ allLyrics: true, words: null, pop: null }); }}>All lyrics</button>}
+              <button aria-pressed={!all && !picked} className={!all && !picked ? 'on' : ''} onClick={() => setUi({ allLyrics: lyric ? false : S.allLyrics, words: null, pop: null })}>{lines > 1 ? `${lines} selected` : lyric ? 'This line' : 'This title'}</button>
+              <button aria-pressed={!!picked} className={picked ? 'on' : ''} onClick={() => { if (!picked) { select([c.id]); setUi({ words: [0] }); } }}>Words</button>
+            </div>
+          )}
           <fieldset className="times" disabled={isLocked(c)}>
             <TimeField label="Start" value={c.start} set={t => setTiming(c, 'start', t)} />
             <TimeField label="End" value={c.start + c.dur} set={t => setTiming(c, 'end', t)} />
@@ -310,7 +403,7 @@ const Inspector = () => {
         </div>
       )}
       <fieldset className="scroll" key={`${c?.type}-${tab}`} disabled={!!c && isLocked(c)}>
-        {!c ? <TimelinePanel p={S.project} /> : c.type === 'audio' ? <AudioPanel c={c} /> : tab === 'Audio' && sound?.type === 'audio' ? <AudioPanel c={sound} />
+        {!c ? <TimelinePanel p={S.project} /> : picked ? <WordPanel c={picked.c} words={picked.words} /> : c.type === 'audio' ? <AudioPanel c={c} /> : tab === 'Audio' && sound?.type === 'audio' ? <AudioPanel c={sound} />
           : tab === 'Title' && c.type === 'text' ? <TitlePanel c={c} /> : tab === 'Look' && c.type === 'image' ? <LookPanel c={c} />
             : tab === 'Animation' ? <AnimationPanel c={c} /> : <TransformPanel c={c} p={S.project} />}
       </fieldset>

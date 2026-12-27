@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent, typ
 import { clamp, clipText, projectEnd, rate, songClips, soundOf, TRANS, trimClip } from '../engine.ts';
 import { formatTimecode } from '../timecode.ts';
 import {
-  addAdjustment, addTitle, addTrack, addTransition, canPaste, commit, copies, copySelected, cutOnBeats, duplicateSelected, editOne, emit, fitToBeats, insertAsset, isLocked, isVideo, linked, markBeats, mediaDur, moveLayer, moveTrack, onTick, overwrite, paste, pasteAttributes, pause, play, removeSelected, removeTrack,
+  addAdjustment, addOverlay, addTitle, addTrack, addTransition, canPaste, commit, copies, copySelected, cutOnBeats, duplicateSelected, editOne, emit, fitToBeats, gapAt, insertAsset, isLocked, isVideo, linked, markBeats, mediaDur, moveLayer, moveTrack, onTick, overwrite, paste, pasteAttributes, pause, play, removeSelected, removeTrack,
   S, seek, select, selectAll, selected, setRange, setUi, setZoom, splitAt, splitAtPlayhead, timelineView, toast, toFrame, toggleEnabled, toggleLink, toggleMarker, trackLabel, trimGroup, useStore, zoomToFit,
 } from '../store.ts';
 import type { AudioClip, Clip, Track } from '../types.ts';
@@ -37,7 +37,7 @@ const follow = (move: (e: PointerEvent) => void, done?: () => void) => {
   addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
 };
 
-const Timeline = () => {
+const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void }) => {
   useStore();
   const p = S.project, { pps } = S, [height, setHeight] = useState(330), [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null), [dropAt, setDropAt] = useState<number | null>(null), [newLayer, setNewLayer] = useState<Track['kind'] | null>(null);
   const scroll = useRef<HTMLDivElement>(null), lanes = useRef<HTMLDivElement>(null), head = useRef<HTMLDivElement>(null), top = useRef<SVGSVGElement>(null), last = useRef(pps);
@@ -62,9 +62,9 @@ const Timeline = () => {
 
   const timeAt = (clientX: number) => (clientX - lanes.current!.getBoundingClientRect().left - HEAD) / S.pps;
   // Smallest nudge that lands any of these times on the playhead, a marker or another clip's edge.
-  const snapBy = (times: number[], skip: Clip[] = []) => {
+  const snapBy = (times: number[], skip: Clip[] = [], playhead = true) => {
     if (!S.snap) return 0;
-    const marks = [0, S.time, ...p.markers, ...p.clips.filter(c => !skip.includes(c)).flatMap(c => [c.start, c.start + c.dur])];
+    const marks = [0, ...(playhead ? [S.time] : []), ...(p.range ?? []), ...p.markers, ...p.clips.filter(c => !skip.includes(c)).flatMap(c => [c.start, c.start + c.dur])];
     let best = 0, gap = 8 / S.pps;
     for (const t of times) for (const m of marks) if (Math.abs(m - t) < gap) { gap = Math.abs(m - t); best = m - t; }
     return best;
@@ -73,7 +73,7 @@ const Timeline = () => {
   const scrub = (e: ReactPointer) => {
     if (e.button || S.tap) return;
     e.preventDefault();
-    const was = S.playing, go = (ev: { clientX: number }) => seek(Math.max(0, timeAt(ev.clientX)));
+    const was = S.playing, go = (ev: { clientX: number }) => { const t = Math.max(0, timeAt(ev.clientX)); seek(t + snapBy([t], [], false)); };
     if (was) pause();
     go(e); follow(go, () => { emit(); if (was) void play(); });
   };
@@ -122,18 +122,20 @@ const Timeline = () => {
     }, () => { setNewLayer(null); if (beyond) c.track = addTrack(c.type === 'audio' ? 'audio' : 'visual').id; if (moved) { if (fade) commit(); else overwrite([...orig.keys()]); } else if (wasSelected && S.sel.length > 1) select([c.id]); });
   };
 
-  const lasso = (e: ReactPointer) => { // drag across empty timeline to select
+  const lasso = (e: ReactPointer, track: string) => { // drag across empty timeline to select, click a gap to pick it
     if (e.button || S.tap) return;
     e.preventDefault(); (document.activeElement as HTMLElement | null)?.blur();
     const keep = e.shiftKey ? S.sel : [], [x0, y0] = [e.clientX, e.clientY];
+    const t0 = timeAt(e.clientX); let boxed = false;
     select(keep);
     follow(ev => {
       const l = Math.min(x0, ev.clientX), t = Math.min(y0, ev.clientY), r = Math.max(x0, ev.clientX), b = Math.max(y0, ev.clientY), o = lanes.current!.getBoundingClientRect();
       if (r - l < 4 && b - t < 4) return;
+      boxed = true;
       setMarquee({ x: l - o.left, y: t - o.top, w: r - l, h: b - t });
       const hit = [...lanes.current!.querySelectorAll<HTMLElement>('.clip')].filter(k => { const q = k.getBoundingClientRect(); return q.left < r && q.right > l && q.top < b && q.bottom > t; });
       select([...new Set([...keep, ...hit.map(k => k.dataset.clip!)])]);
-    }, () => setMarquee(null));
+    }, () => { setMarquee(null); if (!boxed && !keep.length) setUi({ gap: gapAt(track, t0) }); });
   };
 
   const clipMenu = (e: MouseEvent, c: Clip) => {
@@ -151,7 +153,10 @@ const Timeline = () => {
   const add = (kind: Track['kind']) => () => { addTrack(kind); commit(); };
   const laneMenu = (e: MouseEvent, t: Track) => {
     e.preventDefault();
+    const gap = (e.target as HTMLElement).closest('.lane') ? gapAt(t.id, timeAt(e.clientX)) : null;
+    if (gap) { select([]); S.gap = gap; }
     setUi({ menu: { x: e.clientX, y: e.clientY, items: [
+      ...(gap ? [{ label: 'Close this gap', keys: 'shift+backspace', run: () => removeSelected(true) }, null] : []),
       { label: 'Paste at playhead', keys: 'mod+v', run: paste, disabled: !canPaste() }, { label: 'Select all', keys: 'mod+a', run: selectAll }, null,
       { label: 'Add video track', run: add('visual') }, { label: 'Add audio track', run: add('audio') }, null,
       { label: 'Move track up', run: () => moveTrack(t, -1) }, { label: 'Move track down', run: () => moveTrack(t, 1) }, { label: 'Delete track and its clips', run: () => removeTrack(t) }] } });
@@ -163,6 +168,11 @@ const Timeline = () => {
       { label: 'Mark the beats of the song', run: () => markBeats(song), disabled: !song }, null,
       ...names.map(([n, name]) => ({ label: `Change clip on ${name}`, run: () => fitToBeats(n) })), null,
       ...names.map(([n, name]) => ({ label: `Cut selected clip on ${name}`, run: () => cutOnBeats(n), disabled: !S.sel.length }))] } });
+  };
+
+  const overlayMenu = (e: MouseEvent) => {
+    const r = e.currentTarget.getBoundingClientRect(), own = p.media.flatMap(id => { const a = S.assets.get(id); return a && a.type !== 'audio' ? [a] : []; }).slice(-12);
+    setUi({ menu: { x: r.left, y: r.bottom + 4, items: [{ label: 'Choose a file…', run: () => pick('video/*,image/*', true) }, ...(own.length ? [null] : []), ...own.map(a => ({ label: a.name, run: () => addOverlay(a.id) }))] } });
   };
 
   const isAsset = (e: DragEvent) => e.dataTransfer.types.includes(ASSET_TYPE);
@@ -185,8 +195,10 @@ const Timeline = () => {
         {p.range && <button className="ghost" title="Clear in and out (Option or Alt X)" onClick={() => setRange('clear')}><Icon n="clear" /></button>}
         <i className="sep" />
         <button className="ghost text" title="Split at playhead" onClick={splitAtPlayhead}>Split</button>
+        <button className="ghost text" title="Ripple delete: remove the selected clips or gap and close the space (Shift Backspace, or Delete)" disabled={!S.sel.length && !S.gap} onClick={() => removeSelected(true)}><Icon n="ripple" />Ripple delete</button>
         <button className="ghost text" title="Add title at playhead (T)" onClick={addTitle}><Icon n="title" />Title</button>
         <button className="ghost text" title="Add a transition at the nearest cut, or into the selected clips (Shift T)" onClick={addTransition}><Icon n="trans" />Transition</button>
+        <button className="ghost text" aria-haspopup="menu" title="Lay a video or image over what is on screen at the playhead" onClick={overlayMenu}><Icon n="overlay" />Overlay</button>
         <button className="ghost text" aria-haspopup="menu" title="Mark, fit and cut to the beat of the song" onClick={beatMenu}><Icon n="music" />Beats</button>
         <button className="ghost text" title="Add an adjustment clip: its looks and effects change every layer under it" onClick={addAdjustment}><Icon n="sliders" />Adjustment</button>
         <button className="ghost text" onClick={add('visual')}>Add video track</button>
@@ -216,9 +228,10 @@ const Timeline = () => {
                   <input type="range" aria-label={`${trackLabel(t)} volume`} title={`Track volume ${Math.round(t.volume * 100)}%. Double-click to reset.`} min={0} max={2} step={0.01} value={t.volume} onChange={e => { const v = +e.target.value; editOne(() => (t.volume = v)); }} onDoubleClick={() => editOne(() => (t.volume = 1))} />
                 </> : <button className="ghost" aria-pressed={t.muted} title={t.muted ? 'Show track' : 'Hide track'} onClick={toggle(t, 'muted')}><Icon n={t.muted ? 'hidden' : 'eye'} /></button>}
               </div>
-              <div className="lane" data-track={t.id} onPointerDown={lasso} onContextMenu={e => laneMenu(e, t)}
+              <div className="lane" data-track={t.id} onPointerDown={e => lasso(e, t.id)} onContextMenu={e => laneMenu(e, t)}
                 onDragOver={e => { if (isAsset(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; setDropAt(dropTime(e)); } }} onDragLeave={() => setDropAt(null)}
                 onDrop={e => { if (isAsset(e)) { e.preventDefault(); setDropAt(null); insertAsset(e.dataTransfer.getData(ASSET_TYPE), dropTime(e), t.id); } }}>
+                {S.gap?.track === t.id && <i className="gap" style={{ left: S.gap.from * pps, width: (S.gap.to - S.gap.from) * pps }} />}
                 {p.clips.filter(c => c.track === t.id).map(c => <ClipBlock key={c.id} c={c} grab={grab} menu={clipMenu} />)}
               </div>
             </div>
@@ -252,7 +265,7 @@ const ClipBlock = ({ c, grab, menu }: { c: Clip; grab: (e: ReactPointer, c: Clip
       {c.type === 'image' && a && 'url' in a && <img src={a.url} alt="" draggable={false} />}
       {sound && <Wave c={c} peaks={sound.peaks} timing={JSON.stringify([c.id, c.offset, c.dur, c.speed, c.keys.speed])} width={Math.round(w)} volume={c.type === 'audio' ? c.volume : 1} />}
       <span style={c.type === 'text' ? { fontFamily: `"${c.font}"` } : undefined}>{label}{c.keys.speed ? ' ramp' : Math.abs(c.speed - 1) > 1e-3 && ` ${Math.round(c.speed * 100)}%`}</span>
-      {c.type === 'image' && c.trans.type !== 'none' && <i className="trans" title={TRANS[c.trans.type][0]} style={{ width: Math.max(6, Math.min(c.trans.dur, c.dur) * S.pps) }} />}
+      {c.type !== 'audio' && c.trans.type !== 'none' && <i className="trans" title={TRANS[c.trans.type][0]} style={{ width: Math.max(6, Math.min(c.trans.dur, c.dur) * S.pps) }} />}
       {c.type === 'audio' && <Fades c={c} w={w} />}
       {keys.map(t => <i key={t} className="kf" style={{ left: t * S.pps }} />)}
       <u data-edge="l" /><u data-edge="r" />

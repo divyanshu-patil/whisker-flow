@@ -11,6 +11,7 @@ const PATHS = {
   reverse: 'M17 5L6 12l11 7z', play: 'M7 5l12 7-12 7z', stop: 'M6 6h12v12H6z', loop: 'M17 3l3 3-3 3M20 6H8a4 4 0 00-4 4v1M7 21l-3-3 3-3M4 18h12a4 4 0 004-4v-1',
   sound: 'M4 9v6h4l5 4V5L8 9zM16.500 9a4 4 0 010 6M19 6.500a8 8 0 010 11', muted: 'M4 9v6h4l5 4V5L8 9zM17 10l4 4M21 10l-4 4',
   trans: 'M3 5h18v14H3zM3 19L21 5',
+  overlay: 'M3 4h13v11H3zM9 10h12v10H9z', ripple: 'M4 5v14M20 5v14M8 9l6 6M14 9l-6 6', crop: 'M7 2v15h15M2 7h15v15',
   phone: 'M7 3h10v18H7zM7 7h10M7 15h10',
   reset: 'M5 12a7 7 0 107-7H7M10 2L7 5l3 3', key: 'M12 4l8 8-8 8-8-8z', music: 'M9 18V5l11-2v13M9 18a3 3 0 11-3-3 3 3 0 013 3zM20 16a3 3 0 11-3-3 3 3 0 013 3z',
 };

@@ -4,7 +4,7 @@ import Icon from './Icon.tsx';
 import { clipText, isActive, setClipText } from '../engine.ts';
 import { formatTimecode } from '../timecode.ts';
 import {
-  addTitle, editOne, imageClips, importLyrics, insertAsset, lyricClips, matchImages, onTick, placeImages, removeAsset, reorderImages, seek, select, setUi, shiftLyrics, tapStart, useStore,
+  addOverlay, addTitle, editOne, imageClips, importLyrics, insertAsset, lyricClips, matchImages, onTick, placeImages, removeAsset, reorderImages, seek, select, setUi, shiftLyrics, tapStart, useStore,
 } from '../store.ts';
 
 type Pick = (accept: string) => void;
@@ -20,6 +20,7 @@ const MediaPool = ({ pick }: { pick: Pick }) => {
         <label className="row small"><input type="checkbox" checked={S.autoPlace} onChange={e => setUi({ autoPlace: e.target.checked })} />Place on timeline</label>
       </div>
       {!items.length && <p className="hint">Import a song, a lyrics file, videos and images. You can also drop them anywhere in this window. Transparent PNGs and GIFs work best as stickers.</p>}
+      {items.some(a => a.type !== 'audio') && <p className="hint">Drag a video or image onto the preview to lay it over what is there.</p>}
       <div className="pool">
         {items.map(a => (
           <div key={a.id} className="asset" draggable tabIndex={0} role="button" title={`${a.name}. Drag to the timeline, or double-click to insert at the playhead.`}
@@ -29,6 +30,7 @@ const MediaPool = ({ pick }: { pick: Pick }) => {
               e.preventDefault();
               setUi({ menu: { x: e.clientX, y: e.clientY, items: [
                 { label: 'Insert at playhead', run: () => insertAsset(a.id, S.time) },
+                { label: 'Add as overlay at playhead', run: () => addOverlay(a.id), disabled: a.type === 'audio' },
                 { label: 'Place on next free lyric', run: () => placeImages([a]), disabled: a.type !== 'image' },
                 { label: 'Insert sound only', run: () => insertAsset(a.id, S.time, undefined, true), disabled: a.type !== 'video' || !a.buffer }, null,
                 { label: 'Remove from project', run: () => removeAsset(a.id) }] } });
@@ -66,9 +68,14 @@ const LyricsPanel = ({ pick }: { pick: Pick }) => {
       ) : <p className="hint">LRC, SRT and VTT files keep their timing. For plain text, tap along to the song to time it.</p>}
       <div className="lines" ref={list}>
         {lines.map(c => (
-          <div key={c.id} className={S.sel.includes(c.id) ? 'line sel' : 'line'}>
+          <div key={c.id} className={S.sel.includes(c.id) ? 'line sel' : 'line'} onPointerDown={e => { if (!e.button) { select([c.id]); seek(c.start); } }}>
             <button className="ghost tc" title="Go to this line" onClick={() => { select([c.id]); seek(c.start); }}>{formatTimecode(c.start, S.project.fps).slice(3)}</button>
-            <input type="text" aria-label="Lyric line" value={draft?.id === c.id ? draft.text : clipText(c).replace(/\n/g, ' ')} onFocus={() => select([c.id])} onBlur={() => setDraft(null)}
+            <input type="text" aria-label="Lyric line" value={draft?.id === c.id ? draft.text : clipText(c).replace(/\n/g, ' ')} title="Double-click a word, or select a few, to style them on their own" onFocus={() => { if (!S.sel.includes(c.id)) { select([c.id]); seek(c.start); } }} onBlur={() => setDraft(null)}
+              onSelect={e => { // words touched by the text selection
+                const el = e.currentTarget, [a, b] = [el.selectionStart ?? 0, el.selectionEnd ?? 0], box = el.getBoundingClientRect();
+                let at = 0; const words = c.words.flatMap((w, i) => { const from = at; at += w.w.length + 1; return b > from && a < at - 1 ? [i] : []; });
+                if (b > a && words.length && words.length < c.words.length) setUi({ words, pop: { x: box.left + box.width / 2, y: box.top } }); else if (S.words) setUi({ words: null, pop: null });
+              }}
               onChange={e => { const text = e.target.value; setDraft({ id: c.id, text }); editOne(() => setClipText(c, text)); }} />
           </div>
         ))}

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving } from './engine.ts';
+import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, motionPose, toOwn } from './engine.ts';
 import { formatTimecode, parseTimecode } from './timecode.ts';
 import type { Clip, Project } from './types.ts';
 
@@ -78,6 +78,22 @@ const reelOf = { tracks: [{ id: 'V', kind: 'visual' }], clips: [A, B, C] } as un
 assert.deepEqual([on(1.9), on(2.2), on(2.6), on(5.1)], ['0', '0,1', '1', '2']); assert.equal(leaving(reelOf).size, 1);
 assert.equal(splitClip(B, 3)!.trans.type, 'none'); // cutting a clip does not repeat its transition
 
+// cropping: what stays visible stays put, whatever the rotation or flip
+const photo = { w: 1600, h: 900 }, cr = newClip('image', { x: 0.4, y: 0.6, size: 800, rot: 30, flip: true, crop: { l: 10, r: 0, t: 0, b: 20 } });
+const spot = (k: typeof cr, sx: number, sy: number) => { // where a point of the photo (0 to 1) lands on a 1080 x 1920 frame
+  const w = 1600 * (100 - k.crop.l - k.crop.r) / 100, h = 900 * (100 - k.crop.t - k.crop.b) / 100, s = k.size / Math.max(w, h), dx = (sx * 1600 - k.crop.l * 16 - w / 2) * s * (k.flip ? -1 : 1), dy = (sy * 900 - k.crop.t * 9 - h / 2) * s, a = k.rot * Math.PI / 180;
+  return [k.x * 1080 + dx * Math.cos(a) - dy * Math.sin(a), k.y * 1920 + dx * Math.sin(a) + dy * Math.cos(a)];
+};
+const was = [spot(cr, 0.5, 0.5), spot(cr, 0.3, 0.2)]; recrop(cr, photo, { w: 1080, h: 1920 }, { l: 25, r: 40, t: 5, b: 30 }, 0);
+[spot(cr, 0.5, 0.5), spot(cr, 0.3, 0.2)].forEach((q, i) => q.forEach((n, j) => near(n, was[i][j])));
+assert.deepEqual(dragCrop(none, 'se', -30, -20), { l: 0, r: 30, t: 0, b: 20 });
+assert.deepEqual(dragCrop({ l: 20, r: 20, t: 0, b: 0 }, 'move', 50, 9), { l: 40, r: 0, t: 0, b: 0 }); // stops at the edge
+for (const h of ['', 'n', 'e', 's', 'w', 'nw', 'ne', 'sw', 'se']) for (const d of [-70, -5, 5, 70]) { const q = dragCrop({ l: 20, r: 30, t: 10, b: 15 }, h, d, d / 2, 0.75), w = 100 - q.l - q.r, hh = 100 - q.t - q.b; near(w / hh, 0.75); assert.ok(Math.min(q.l, q.r, q.t, q.b) > -1e-9 && w > 0, `${h} ${d}`); }
+
+// animations: settled at the end, and a preset turned into a custom one starts from the same place
+for (const type of ['maskUp', 'slam', 'skew', 'glitch'] as const) { assert.deepEqual(motionPose({ type, dur: 1 }, 1, 1), {}); const a = motionPose({ type, dur: 1 }, 0, 1), b = motionPose(toOwn({ type, dur: 1 }, 1), 0, 1); for (const k of ['x', 'h', 's', 'a'] as const) near(b[k] ?? 0, a[k] ?? (k === 's' || k === 'a' ? 1 : 0)); }
+assert.equal(newClip('image', { effects: { glow: 40 } } as object).effects.vhs, 0); // clips from before an effect existed
+
 // beats: a decaying thump every half second
 assert.deepEqual(findBeats(Array.from({ length: 300 }, (_, i) => Math.exp(-(i % 50) / 12))), [0, 0.5, 1, 1.5, 2, 2.5]);
 
@@ -86,6 +102,7 @@ const o = { space: 10, lineH: 20, maxW: 100, align: 'center' as const };
 assert.deepEqual(layoutWords(tokenize('a b'), [40, 40], 2, o).pos.map(p => p.x), [-25, 25]);
 assert.equal(layoutWords(tokenize('a b c'), [40, 40, 40], 3, o).h, 40);
 assert.equal(layoutWords(tokenize('a\nb'), [10, 10], 2, o).h, 40);
+assert.equal(layoutWords([{ w: 'a', t: 0, br: true }, { w: 'b', t: 0, size: 3 }], [10, 30], 2, o).h, 80); // a line is as tall as its largest word
 assert.equal(formatTimecode(65.5, 30), '00:01:05:15');
 assert.deepEqual([parseTimecode('512', 30), parseTimecode('00:01:05:15', 30), parseTimecode('x', 30)], [5.4, 65.5, 0]);
 console.log('ok');

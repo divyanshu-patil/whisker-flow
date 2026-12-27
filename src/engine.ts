@@ -1,8 +1,8 @@
 // Everything that decides what a frame looks like. Preview and export both call render(),
 // so they cannot drift apart. No DOM access outside of canvas creation.
 
-import { needsShader, shadePixels } from './fx.ts';
-import type { Animatable, AnimName, Asset, Assets, AudioClip, Blend, Clip, ClipOf, Ease, Frames, ImageAsset, ImageClip, LoopName, Pose, Project, Reveal, TextClip, TransName, VisualClip, Word } from './types.ts';
+import { EFFECT_NAMES, EFFECTS, needsShader, NO_EFFECTS, shadePixels, type Amounts } from './fx.ts';
+import type { Animatable, AnimName, Asset, Assets, AudioClip, Blend, Clip, ClipOf, Ease, Frames, ImageAsset, ImageClip, LoopName, MaskName, Motion, OwnPose, Pose, Project, Reveal, TextClip, TransName, VisualClip, Word } from './types.ts';
 
 export const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 export const uid = () => Math.random().toString(36).slice(2, 10);
@@ -16,6 +16,9 @@ const bounce = (p: number) => {
   if (p < 2.5 / d) return n * (p -= 2.25 / d) * p + 0.9375;
   return n * (p -= 2.625 / d) * p + 0.984375;
 };
+
+const elastic = (p: number) => (p <= 0 ? 0 : p >= 1 ? 1 : 2 ** (-9 * p) * Math.sin((p * 9 - 0.75) * 2 * Math.PI / 3) + 1);
+const flick = (p: number, n: number) => Math.abs(Math.sin(Math.floor(p * n) * 12.9898) * 43758.5453) % 1; // a steady value that jumps n times on the way
 
 /* ---------- animation presets ---------- */
 
@@ -33,21 +36,84 @@ export const ANIMS: Record<AnimName, [name: string, pose: (p: number, d: number)
   drop: ['Drop from top', (p, d) => ({ y: -1700 * d * (1 - out3(p)) })],
   bounce: ['Drop and bounce', (p, d) => ({ y: -1700 * d * (1 - bounce(p)) })],
   spin: ['Spin in', p => ({ r: -200 * (1 - out3(p)), s: Math.max(0.001, out3(p)), a: Math.min(1, p * 3) })],
+  maskUp: ['Rise from behind', p => ({ h: 1 - out3(p), cut: true })],
+  maskDown: ['Drop from behind', p => ({ h: out3(p) - 1, cut: true })],
+  wipe: ['Wipe', p => ({ wipe: smooth(p) })],
+  flip: ['Flip up', p => ({ sy: Math.max(0.001, back(p)), a: Math.min(1, p * 4) })],
+  turn: ['Turn around', p => ({ sx: Math.cos((1 - out3(p)) * Math.PI * 1.5) || 0.001, a: Math.min(1, p * 4) })],
+  stretch: ['Stretch', p => ({ sx: 1 + 3 * (1 - out3(p)), sy: 0.4 + 0.6 * out3(p), a: Math.min(1, p * 2) })],
+  elastic: ['Elastic', p => ({ s: Math.max(0.001, elastic(p)), a: Math.min(1, p * 5) })],
+  swing: ['Swing', p => ({ r: 60 * (1 - elastic(p)), a: Math.min(1, p * 4) })],
+  skew: ['Slide and lean', (p, d) => ({ x: -700 * d * (1 - out3(p)), skew: 45 * (1 - back(p)), a: Math.min(1, p * 3) })],
+  slam: ['Slam', p => ({ s: 1 + 3.5 * (1 - p) ** 2, b: 10 * (1 - p), a: Math.min(1, p * 1.5) })],
+  grow: ['Grow', p => ({ s: Math.max(0.001, smooth(p)), a: Math.min(1, p * 2) })],
+  flicker: ['Neon flicker', p => ({ a: flick(p, 11) < p + 0.15 ? 1 : 0.12 })],
+  glitch: ['Glitch', (p, d) => ({ x: (flick(p, 9) - 0.5) * 420 * Math.max(d, 0.2) * (1 - p), skew: (flick(p + 0.3, 7) - 0.5) * 50 * (1 - p), sx: 1 + (flick(p + 0.6, 8) - 0.5) * (1 - p), a: flick(p, 13) < p + 0.35 ? 1 : 0.2, fx: { glitch: 80 * (1 - p), split: 60 * (1 - p) } })],
+  puff: ['Scale and blur', p => ({ s: 1 + 0.5 * (1 - p) ** 2, b: 22 * (1 - p), a: Math.min(1, p * 1.5) })],
+  own: ['My own', () => ({})],
 };
+
+export const OWN_START: OwnPose = { x: 0, y: 90, h: 0, s: 1, sx: 1, sy: 1, r: 0, skew: 0, a: 0, b: 0, cut: false };
+const fill = (m: Motion): Motion => ({ amount: 1, ease: 'linear', gap: 0.05, ...m, own: { ...OWN_START, ...m.own } });
+
+const SUMS = ['x', 'y', 'h', 'r', 'skew', 'b'] as const, SCALES = ['s', 'sx', 'sy'] as const;
+// An animation at p, from 0 (away) to 1 (in place). d as in ANIMS.
+export function motionPose(m: Motion, p: number, d: number): Pose {
+  if (p >= 1 || m.type === 'none') return {};
+  const e = EASES[m.ease ?? 'linear'][1](p), k = m.amount ?? 1, o = m.own ?? OWN_START, q: Pose = m.type === 'own' ? { a: lerp(o.a, 1, clamp(e)), cut: o.cut } : ANIMS[m.type][1](e, d);
+  if (m.type === 'own') { for (const n of SUMS) q[n] = o[n] * (1 - e); for (const n of SCALES) q[n] = lerp(o[n], 1, e); }
+  for (const n of SUMS) if (q[n]) q[n]! *= k;
+  for (const n of SCALES) if (q[n] !== undefined) q[n] = 1 + (q[n]! - 1) * k || 0.001;
+  return q;
+}
+// A preset turned into a hand-made animation that starts from the same place, ready to be changed.
+export function toOwn(m: Motion, d: number): Motion {
+  const { fx, wipe, sweep, iris, ...q } = motionPose({ ...m, ease: 'linear' }, 0, d), round = Object.fromEntries(Object.entries(q).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(2) : v]));
+  return { ...m, type: 'own', amount: 1, ease: ({ pop: 'back', flip: 'back', elastic: 'elastic', swing: 'elastic', bounce: 'bounce' } as Partial<Record<AnimName, Ease>>)[m.type] ?? 'out', own: m.type === 'none' ? { ...OWN_START } : { ...OWN_START, y: 0, a: 1, ...round } };
+}
+// Several poses at once: offsets add up, scales and alphas multiply.
+function mix(...ps: Pose[]) {
+  const q = { x: 0, y: 0, h: 0, r: 0, skew: 0, b: 0, s: 1, sx: 1, sy: 1, a: 1, wipe: 1, sweep: 1, iris: 1, cut: false, fx: undefined as Pose['fx'] };
+  for (const p of ps) {
+    for (const n of SUMS) q[n] += p[n] ?? 0;
+    for (const n of [...SCALES, 'a'] as const) q[n] *= p[n] ?? 1;
+    for (const n of ['wipe', 'sweep', 'iris'] as const) q[n] = Math.min(q[n], p[n] ?? 1);
+    q.cut ||= !!p.cut;
+    if (p.fx) q.fx = { ...q.fx, ...p.fx };
+  }
+  return q;
+}
 
 // The clip leaving and the clip arriving, p from 0 to 1 across the transition. w and h: the frame in design units.
 const smooth = (p: number) => p * p * (3 - 2 * p);
 const half = (p: number) => (p < 0.5 ? 0 : 1);
+const hump = (p: number) => Math.sin(Math.PI * p);
+// Changes clips halfway, while an effect is at its strongest. zoom: how far it moves in meanwhile.
+const swap = (p: number, peak: Partial<Amounts>, zoom = 0): [Pose, Pose] => {
+  const fx = Object.fromEntries(Object.entries(peak).map(([k, v]) => [k, v * hump(p)]));
+  return [{ fx, s: 1 + zoom * 2 * p ** 2, a: 1 - half(p) }, { fx, s: 1 + zoom * 2 * (1 - p) ** 2, a: half(p) }];
+};
 export const TRANS: Record<TransName, [name: string, poses: (p: number, w: number, h: number) => [out: Pose, into: Pose]]> = {
   none: ['None', () => [{}, {}]],
   dissolve: ['Cross dissolve', p => [{}, { a: p }]],
-  flash: ['Flash', p => [{}, { a: half(p) }]],
-  black: ['Dip to black', p => [{}, { a: half(p) }]],
+  flash: ['Flash', p => [{ a: 1 - half(p) }, { a: half(p) }]],
+  black: ['Dip to black', p => [{ a: 1 - half(p) }, { a: half(p) }]],
   push: ['Push left', (p, w) => [{ x: -w * smooth(p) }, { x: w * (1 - smooth(p)) }]],
   pushUp: ['Push up', (p, _, h) => [{ y: -h * smooth(p) }, { y: h * (1 - smooth(p)) }]],
   zoom: ['Zoom through', p => [{ s: 1 + 2 * p ** 2 }, { s: 0.4 + 0.6 * out3(p), a: clamp(p * 3 - 0.7) }]],
   spin: ['Spin', p => [{ r: 120 * p ** 2, s: 1 + 1.7 * p }, { r: -120 * (1 - p) ** 2, s: 2.7 - 1.7 * p, a: half(p) }]],
   blur: ['Blur', p => [{ b: 60 * p }, { b: 60 * (1 - p), a: smooth(clamp(p * 2 - 0.5)) }]],
+  pushRight: ['Push right', (p, w) => [{ x: w * smooth(p) }, { x: -w * (1 - smooth(p)) }]],
+  pushDown: ['Push down', (p, _, h) => [{ y: h * smooth(p) }, { y: -h * (1 - smooth(p)) }]],
+  wipe: ['Wipe', p => [{}, { sweep: smooth(p) }]],
+  iris: ['Circle open', p => [{}, { iris: smooth(p) }]],
+  rush: ['Rush in', p => swap(p, { zoomblur: 100 }, 0.5)],
+  glitch: ['Glitch', p => swap(p, { glitch: 100, split: 60 })],
+  pixels: ['Pixelate', p => swap(p, { pixels: 90 })],
+  swirl: ['Swirl', p => swap(p, { swirl: 100 }, 0.2)],
+  ripple: ['Ripple', p => [{ fx: { ripple: 100 * hump(p) } }, { fx: { ripple: 100 * hump(p) }, a: smooth(p) }]],
+  leak: ['Light leak', p => [{ fx: { leak: 100 * hump(p), glow: 60 * hump(p) } }, { fx: { leak: 100 * hump(p), glow: 60 * hump(p) }, a: smooth(p) }]],
+  shake: ['Shake', p => swap(p, { shake: 100, split: 40, blur: 15 }, 0.15)],
 };
 const VEIL: Partial<Record<TransName, string>> = { flash: '#ffffff', black: '#000000' };
 
@@ -62,10 +128,15 @@ export const LOOPS: Record<LoopName, [name: string, pose: (t: number, k: number,
   shake: ['Shake', (t, k) => ({ x: Math.sin(t * 61) * 7 * k, y: Math.sin(t * 47 + 1) * 7 * k })],
   spin: ['Spin', (t, k) => ({ r: t * 90 * k })],
   beat: ['Pulse to the beat', (_, k, beat) => ({ s: 1 + 0.08 * k * beat })],
+  wave: ['Wave', (t, k) => ({ y: Math.sin(t * 4) * 16 * k })], // in text it runs through the letters, see textUnits
+  drift: ['Slow zoom', (t, k) => ({ s: 1 + 0.04 * k * t })],
+  heartbeat: ['Heartbeat', (t, k) => { const q = t % 1; return { s: 1 + 0.1 * k * (Math.exp(-((q - 0.1) ** 2) * 300) + 0.7 * Math.exp(-((q - 0.32) ** 2) * 300)) }; }],
+  flicker: ['Flicker', (t, k) => ({ a: flick(t, 14) < 0.12 * k ? 0.35 : 1 })],
 };
 
 export const BLENDS: Record<Blend, string> = {
   'source-over': 'Normal', multiply: 'Multiply', screen: 'Screen', overlay: 'Overlay', 'soft-light': 'Soft light', darken: 'Darken', lighten: 'Lighten', 'color-dodge': 'Colour dodge', difference: 'Difference',
+  lighter: 'Add', 'hard-light': 'Hard light', 'color-burn': 'Colour burn', exclusion: 'Exclusion', hue: 'Hue', saturation: 'Saturation', color: 'Colour', luminosity: 'Luminosity',
 };
 
 export const REVEALS: Record<Reveal, string> = {
@@ -78,23 +149,26 @@ const visual = (): Omit<VisualClip, 'id' | 'track' | 'start' | 'dur' | 'offset' 
   x: 0.5, y: 0.5, rot: 0, opacity: 1, blend: 'source-over',
   in: { type: 'blur', dur: 0.15 }, out: { type: 'none', dur: 0.15 },
   loop: { type: 'none', amount: 1, speed: 1 },
-  mblur: 1,
+  mblur: 1, trans: { type: 'none', dur: 0.4 }, effects: { ...NO_EFFECTS }, fxMove: 'steady', tone: { dark: '#1b1464', light: '#ff8fab' },
   shadow: { color: '#000000', a: 0, blur: 24, x: 0, y: 12 },
   border: { w: 0, color: '#ffffff' },
 });
 
-const NO_EFFECTS: ImageClip['effects'] = { blur: 0, glow: 0, split: 0, grain: 0, vignette: 0, warm: 0 };
+// Missing settings are filled in here, so clips saved by older versions work too.
 export function newClip<T extends Clip['type']>(type: T, props: Partial<ClipOf<T>> = {}): ClipOf<T> {
   const base = { id: uid(), type, track: '', start: 0, dur: 2, offset: 0, speed: 1, keys: {}, off: false };
   const own = {
-    image: () => ({ ...visual(), asset: '', trans: { type: 'none' as const, dur: 0.4 }, backdrop: false, effects: { ...NO_EFFECTS }, key: { on: false, color: '#00c800', range: 35, soft: 20 }, size: 640, flip: false, radius: 0, crop: { l: 0, t: 0, r: 0, b: 0 },
+    image: () => ({ ...visual(), asset: '', backdrop: false, mask: { type: 'none' as const, size: 80, x: 0, y: 0, turn: 0, soft: 0, flip: false }, key: { on: false, color: '#00c800', range: 35, soft: 20 }, size: 640, flip: false, radius: 0, crop: { l: 0, t: 0, r: 0, b: 0 },
       fx: { brightness: 100, contrast: 100, saturate: 100, hue: 0, grayscale: 0, sepia: 0 } }),
-    text: () => ({ ...visual(), lyric: false, size: 170, font: 'Italianno', weight: 400, italic: false, color: '#121318', accent: '#ff2e4d', gradient: false, color2: '#ff2e4d', caps: 'none', box: { a: 0, color: '#ffffff', pad: 28, radius: 24 },
+    text: () => ({ ...visual(), out: { type: 'puff' as const, dur: 0.2 }, lyric: false, size: 170, font: 'Italianno', weight: 400, italic: false, color: '#121318', accent: '#ff2e4d', gradient: false, color2: '#ff2e4d', caps: 'none', box: { a: 0, color: '#ffffff', pad: 28, radius: 24, same: false },
       align: 'center', spacing: 0, leading: 0.95, wrap: 0.86,
-      reveal: 'word', unit: { type: 'blur', dur: 0.12 }, flow: true, words: [] }),
+      reveal: 'word', unit: { type: 'blur', dur: 0.12 }, leave: { type: 'none', dur: 0.2 }, flow: true, curve: 0, words: [] }),
     audio: () => ({ asset: '', volume: 1, pan: 0, fadeIn: 0, fadeOut: 0, low: 0, mid: 0, high: 0, reverb: 0 }),
   }[type]();
-  return { ...base, ...own, ...props } as ClipOf<T>;
+  const c = { ...base, ...own, ...props } as Clip;
+  if (c.type !== 'audio') { c.effects = { ...NO_EFFECTS, ...c.effects }; c.in = fill(c.in); c.out = fill(c.out); }
+  if (c.type === 'text') { c.unit = fill(c.unit); c.leave = fill(c.leave); c.box = { ...c.box, same: !!c.box.same }; }
+  return c as ClipOf<T>;
 }
 
 export const tokenize = (text: string): Word[] => text.split('\n').flatMap((line, i, all) => {
@@ -116,7 +190,7 @@ export function spreadWords(words: Word[], dur: number) {
 
 export function setClipText(c: TextClip, text: string) {
   const next = tokenize(text);
-  if (next.length === c.words.length) next.forEach((w, i) => { const { t, color, size } = c.words[i]; Object.assign(w, { t, color, size }); });
+  if (next.length === c.words.length) next.forEach((w, i) => { const { w: _, br, ...look } = c.words[i]; Object.assign(w, look); });
   else spreadWords(next, c.dur);
   c.words = next;
 }
@@ -165,8 +239,7 @@ export function splitClip<C extends Clip>(c: C, time: number): C | null {
     b.words.forEach(w => (w.t = 0));
     b.unit.type = 'none';
   }
-  if (b.type === 'image') b.trans.type = 'none';
-  if (b.type !== 'audio') b.in.type = 'none'; // the picture is already on screen at the cut
+  if (b.type !== 'audio') b.in.type = b.trans.type = 'none'; // the picture is already on screen at the cut
   return b;
 }
 
@@ -189,7 +262,7 @@ export function carve(clips: Clip[], placed: Clip[]): Clip[] {
 /* ---------- keyframes ---------- */
 
 export const EASES: Record<Ease, [name: string, curve: (p: number) => number]> = {
-  smooth: ['Smooth', smooth], linear: ['Linear', p => p], in: ['Ease in', p => p ** 3], out: ['Ease out', out3], back: ['Overshoot', back], hold: ['Hold, then jump', () => 0],
+  smooth: ['Smooth', smooth], linear: ['Linear', p => p], in: ['Ease in', p => p ** 3], out: ['Ease out', out3], back: ['Overshoot', back], elastic: ['Elastic', elastic], bounce: ['Bounce', bounce], hold: ['Hold, then jump', () => 0],
 };
 
 // Value of an animatable parameter at local time t, following each keyframe's curve to the next.
@@ -301,21 +374,23 @@ interface LayoutOptions { space: number; lineH: number; maxW: number; align: Tex
 interface Layout { pos: { x: number; y: number }[]; w: number; h: number }
 
 export function layoutWords(words: Word[], widths: number[], n: number, { space, lineH, maxW, align }: LayoutOptions): Layout {
-  const lines: number[][] = [[]];
+  const lines: number[][] = [[]], big = (i: number) => words[i].size ?? 1, gap = (i: number) => space * (big(i - 1) + big(i)) / 2; // spaces grow with the words beside them
   let w = 0;
   for (let i = 0; i < n; i++) {
-    const add = (w ? space : 0) + widths[i];
+    const add = (w ? gap(i) : 0) + widths[i];
     if (w && w + add > maxW) { lines.push([]); w = widths[i]; } else w += add;
     lines.at(-1)!.push(i);
     if (words[i].br && i < n - 1) { lines.push([]); w = 0; }
   }
-  const lineW = lines.map(l => l.reduce((s, i) => s + widths[i], 0) + space * Math.max(0, l.length - 1));
-  const W = Math.max(0, ...lineW), pos: Layout['pos'] = [];
+  const lineW = lines.map(l => l.reduce((s, i, k) => s + widths[i] + (k ? gap(i) : 0), 0));
+  const W = Math.max(0, ...lineW), pos: Layout['pos'] = [], tall = lines.map(l => lineH * Math.max(...(l.length ? l.map(big) : [1]))), h = tall.reduce((a, b) => a + b, 0);
+  let top = -h / 2;
   lines.forEach((l, k) => {
     let x = align === 'left' ? -W / 2 : align === 'right' ? W / 2 - lineW[k] : -lineW[k] / 2;
-    for (const i of l) { pos[i] = { x: x + widths[i] / 2, y: (k - (lines.length - 1) / 2) * lineH }; x += widths[i] + space; }
+    l.forEach((i, j) => { if (j) x += gap(i); pos[i] = { x: x + widths[i] / 2, y: top + tall[k] / 2 }; x += widths[i]; });
+    top += tall[k];
   });
-  return { pos, w: W, h: lines.length * lineH };
+  return { pos, w: W, h };
 }
 
 type Prepared = ReturnType<typeof prepText>;
@@ -329,30 +404,33 @@ function prepText(ctx: Ctx, c: TextClip, W: number, u: number) {
   const n = c.words.length, flows = c.flow && (c.reveal === 'word' || c.reveal === 'letter');
   const steps = flows ? Array.from({ length: n }, (_, i) => layoutWords(c.words, widths, i + 1, o)) : [];
   const full = steps.at(-1) ?? layoutWords(c.words, widths, n, o);
-  const letters = c.reveal !== 'letter' ? null : c.words.map((w, i) => {
+  const letters = c.reveal !== 'letter' && c.loop.type !== 'wave' && !c.curve ? null : c.words.map((w, i) => {
     let s = '';
-    return graphemes(cased(c, w.w)).map(g => { const x0 = ctx.measureText(s).width; s += g; return { g, x: (x0 + ctx.measureText(s).width) / 2 * (w.size ?? 1) - widths[i] / 2 }; });
+    return graphemes(cased(c, w.w)).map(g => { const x0 = ctx.measureText(s).width; s += g; const x1 = ctx.measureText(s).width, k = w.size ?? 1; return { g, x: (x0 + x1) / 2 * k - widths[i] / 2, w: (x1 - x0) * k }; });
   });
   return { px, widths, steps, full, letters };
 }
 
 // The visible pieces of a text clip at local time t.
-interface Unit { s: string; x: number; y: number; k: number; color: string; an: Pose } // k: size of this word
+interface Unit { i: number; s: string; x: number; y: number; w: number; r: number; k: number; color: string; an: ReturnType<typeof mix> } // k: size of this word
 function textUnits(c: TextClip, m: Prepared, t: number) {
-  const units: Unit[] = [], n = c.words.length;
-  const D = Math.max(0.001, c.unit.dur);
-  const anim = (at: number) => ANIMS[c.unit.type][1](clamp((t - at) / D), 0.12);
+  const units: Unit[] = [], n = c.words.length, D = Math.max(0.001, c.unit.dur);
+  // from: when the word comes in, or null if it is simply there
+  const put = (i: number, x: number, y: number, color: string, from: number | null, end = c.dur) => {
+    const w = c.words[i], move = w.in ?? c.unit, away = w.out ?? c.leave, k = w.size ?? 1, step = c.reveal === 'letter' ? Math.min(move.gap ?? 0.05, (Math.min(c.words[i + 1]?.t ?? Infinity, c.dur) - w.t) / (m.letters?.[i].length || 1)) : 0;
+    (m.letters?.[i] ?? [{ g: cased(c, w.w), x: 0, w: m.widths[i] }]).forEach((l, j) => {
+      const at = from === null ? w.in ? 0 : null : from + j * step;
+      if (at !== null && t < at) return;
+      units.push({ i, s: l.g, k, x: x + l.x, y, w: l.w, r: 0, color, an: mix(at === null ? {} : motionPose(move, clamp((t - at) / Math.max(0.001, move.dur)), 0.12)) });
+      leaving.push(away); ends.push(end);
+    });
+  };
+  const leaving: Motion[] = [], ends: number[] = [];
   for (let i = 0; i < n; i++) {
-    const w = c.words[i], s = cased(c, w.w), k = w.size ?? 1, color = w.color ?? c.color, next = i < n - 1 ? c.words[i + 1].t : Infinity;
-    if (c.reveal === 'all' || c.reveal === 'karaoke') {
-      units.push({ s, k, ...m.full.pos[i], color: c.reveal === 'karaoke' && t >= w.t ? c.accent : color, an: {} });
-      continue;
-    }
+    const w = c.words[i], color = w.color ?? c.color, next = c.words[i + 1]?.t ?? Infinity;
+    if (c.reveal === 'all' || c.reveal === 'karaoke') { put(i, m.full.pos[i].x, m.full.pos[i].y, c.reveal === 'karaoke' && t >= w.t ? c.accent : color, null); continue; }
     if (t < w.t) break;
-    if (c.reveal === 'single') {
-      if (t < next) units.push({ s, k, x: 0, y: 0, color, an: anim(w.t) });
-      continue;
-    }
+    if (c.reveal === 'single') { if (t < next) put(i, 0, 0, color, w.t, Math.min(next, c.dur)); continue; }
     let { x, y } = m.full.pos[i];
     if (m.steps.length) {
       // start where the word first landed, then glide a little each time a later word pushes the line over
@@ -363,11 +441,16 @@ function textUnits(c: TextClip, m: Prepared, t: number) {
         x += (b.x - a.x) * p; y += (b.y - a.y) * p;
       }
     }
-    if (m.letters) {
-      const step = Math.min(0.05, (Math.min(next, c.dur) - w.t) / m.letters[i].length);
-      m.letters[i].forEach((l, j) => { const at = w.t + j * step; if (t >= at) units.push({ s: l.g, k, x: x + l.x, y, color, an: anim(at) }); });
-    } else units.push({ s, k, x, y, color, an: anim(w.t) });
+    put(i, x, y, color, w.t);
   }
+  // Going out: one after another, the last one gone as the clip ends.
+  const all = units.length, bend = c.curve / 100 * Math.PI, R = bend ? (m.full.w || 1) / bend : 0;
+  units.forEach((q, j) => {
+    const away = leaving[j], dur = Math.max(0.001, away.dur), gap = Math.min(away.gap ?? 0.05, c.dur * 0.5 / all);
+    if (away.type !== 'none') q.an = mix(q.an, motionPose(away, 1 - clamp((t - (ends[j] - dur - (all - 1 - j) * gap)) / dur), 0.12));
+    if (c.loop.type === 'wave') q.y += Math.sin(t * 4 * c.loop.speed - q.x / m.px * 1.6) * m.px * 0.12 * c.loop.amount;
+    if (bend) { const f = q.x / R, r = R - q.y; q.x = r * Math.sin(f); q.y = R - r * Math.cos(f) - R * (1 - Math.cos(bend / 2)) / 2; q.r = f; } // along a circle, centred on where the straight line was
+  });
   return units;
 }
 
@@ -376,7 +459,7 @@ function boxSize(c: TextClip, m: Prepared, t: number) {
   if (c.reveal === 'all' || c.reveal === 'karaoke') return m.full;
   const shown = c.words.filter(w => t >= w.t).length;
   if (!shown) return null;
-  if (c.reveal === 'single') return { w: m.widths[shown - 1], h: m.full.h / Math.max(1, Math.round(m.full.h / (m.px * c.leading))) };
+  if (c.reveal === 'single') return { w: m.widths[shown - 1], h: m.px * c.leading * (c.words[shown - 1].size ?? 1) };
   if (!m.steps.length) return m.full;
   let { w, h } = m.steps[0];
   for (let j = 1; j < shown; j++) { const p = out3(clamp((t - c.words[j].t) / Math.max(0.001, c.unit.dur))); w += (m.steps[j].w - m.steps[j - 1].w) * p; h += (m.steps[j].h - m.steps[j - 1].h) * p; }
@@ -386,7 +469,7 @@ function boxSize(c: TextClip, m: Prepared, t: number) {
 /* ---------- images ---------- */
 
 interface Baked { img: OffscreenCanvas | HTMLCanvasElement; pic?: OffscreenCanvas; w: number; h: number; pad: number }
-const baked = new Map<string, Baked>(), live = new WeakMap<object, { key: string; b: Baked }>(); // live: video, one entry per decoder canvas
+const baked = new Map<string, Baked>(), live = new WeakMap<object, { key: string; b: Baked }>(); // live: pictures that change on every frame, one entry per decoder canvas or image
 const canvas = (w: number, h: number) => new OffscreenCanvas(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
 
 function frameAt(asset: ImageAsset, t: number): [CanvasImageSource, number] {
@@ -395,35 +478,76 @@ function frameAt(asset: ImageAsset, t: number): [CanvasImageSource, number] {
   return [asset.frames[Math.max(0, i)].img, i];
 }
 
-// Crop, rounding, colour filters and the die-cut outline, cached until one of them changes.
+// How strong each effect is right now. moving: different on every frame, so not worth keeping.
+interface Strengths { v: Amounts; any: boolean; moving: boolean }
+function strengths(c: VisualClip, t: number, beat: number, extra?: Pose['fx']): Strengths {
+  const k = c.fxMove === 'beat' ? beat : c.fxMove === 'up' ? clamp(t / c.dur) : c.fxMove === 'down' ? 1 - clamp(t / c.dur) : 1, v = { ...NO_EFFECTS };
+  let any = false, moving = !!extra;
+  for (const n of EFFECT_NAMES) {
+    v[n] = clamp((c.effects[n] || 0) * k + (extra?.[n] ?? 0), n === 'warm' ? -100 : 0, 100);
+    if (v[n]) { any = true; moving ||= c.fxMove !== 'steady' || !!EFFECTS[n][2]; }
+  }
+  return { v, any, moving };
+}
+// Effects on what p holds. base: the size blurs are measured against. solid: a picture to its edges, which a blur must not soften.
+function applyEffects(p: OffscreenCanvasRenderingContext2D, c: TextClip | ImageClip, v: Amounts, time: number, base: number, pad: number, solid: boolean) {
+  const key = c.type === 'image' ? c.key : undefined;
+  if (needsShader(v, key)) shadePixels(p, v, c.tone, key, time, pad);
+  if (v.blur) {
+    const r = v.blur / 100 * 0.05 * base, g = solid ? r * 2.5 : 0;
+    p.save(); p.filter = `blur(${r}px)`; p.globalCompositeOperation = 'copy'; p.drawImage(p.canvas, -g, -g, p.canvas.width + g * 2, p.canvas.height + g * 2); p.restore();
+  }
+}
+function applyGlow(p: OffscreenCanvasRenderingContext2D, amount: number, base: number) {
+  if (!amount) return;
+  p.save(); p.filter = `blur(${amount / 100 * 0.05 * base}px) brightness(130%)`; p.globalCompositeOperation = 'screen'; p.globalAlpha = Math.min(1, amount / 60); p.drawImage(p.canvas, 0, 0); p.restore();
+}
+
+// Shapes in a square one unit wide, centred on 0, 0.
+export const MASKS: Record<MaskName, [name: string, draw: (g: Ctx) => void]> = {
+  none: ['None', () => {}],
+  circle: ['Circle', g => g.arc(0, 0, 0.5, 0, 7)],
+  box: ['Rectangle', g => g.roundRect(-0.5, -0.5, 1, 1, 0.04)],
+  heart: ['Heart', g => { g.moveTo(0, 0.46); g.bezierCurveTo(-0.85, -0.1, -0.42, -0.72, 0, -0.27); g.bezierCurveTo(0.42, -0.72, 0.85, -0.1, 0, 0.46); }],
+  star: ['Star', g => { for (let i = 0; i < 10; i++) { const r = i % 2 ? 0.21 : 0.5, f = i * Math.PI / 5; g.lineTo(Math.sin(f) * r, -Math.cos(f) * r); } }],
+  strip: ['Strip', g => g.rect(-9, -0.25, 18, 0.5)],
+  half: ['Half', g => g.rect(-9, 0, 18, 9)],
+};
+function applyMask(p: Ctx, { type, size, x, y, turn, soft, flip }: ImageClip['mask'], w: number, h: number, pad: number) {
+  if (type === 'none') return;
+  const k = Math.min(w, h) * size / 100;
+  p.save(); p.globalCompositeOperation = flip ? 'destination-out' : 'destination-in';
+  if (soft) p.filter = `blur(${soft / 100 * 0.12 * Math.min(w, h)}px)`;
+  p.translate(pad + w * (0.5 + x / 100), pad + h * (0.5 + y / 100)); p.rotate(turn * Math.PI / 180); p.scale(k, k);
+  p.beginPath(); MASKS[type][1](p); p.closePath(); p.fillStyle = '#000'; p.fill(); p.restore();
+}
+
+// Crop, rounding, colour filters, effects, mask and the die-cut outline, cached until one of them changes.
 type Frame = ReturnType<Frames['get']>;
-function bake(asset: ImageAsset | undefined, c: ImageClip, t: number, frame: Frame): Baked | null {
+function bake(asset: ImageAsset | undefined, c: ImageClip, t: number, frame: Frame, { v, any, moving }: Strengths, time: number): Baked | null {
   if (!asset && !frame) return null; // missing, or still decoding
   const [img, fi] = frame ? [frame.canvas, frame.timestamp] : frameAt(asset!, t);
   const { w: iw, h: ih } = frame ? { w: frame.canvas.width, h: frame.canvas.height } : asset!;
-  const e = c.effects, seed = e.grain ? Math.floor((frame ? frame.timestamp : t) * 12) % 6 : 0; // six grain patterns, so pictures stay cached
-  const key = JSON.stringify([asset?.id, fi, c.crop, c.radius, c.fx, c.border, c.border.w && c.size, e, c.key, seed]);
-  const last = frame && live.get(frame.canvas), hit = last?.key === key ? last.b : baked.get(key);
+  const key = JSON.stringify([asset?.id, fi, c.crop, c.radius, c.fx, c.border, c.border.w && c.size, Object.values(v), any && c.tone, c.key, c.mask, moving ? time : v.grain && Math.floor(time * 12) % 6]);
+  const own = frame?.canvas ?? (moving ? asset : undefined), last = own && live.get(own), hit = last?.key === key ? last.b : baked.get(key); // own: what its reusable canvases are kept under
   if (hit) return hit;
-  if (frame && !c.border.w && !c.radius && !Object.values(c.crop).some(Boolean) && Object.values(c.fx).join() === '100,100,100,0,0,0' && !c.key.on && !Object.values(e).some(Boolean)) return { img: frame.canvas, w: iw, h: ih, pad: 0 };
+  if (frame && !any && c.mask.type === 'none' && !c.border.w && !c.radius && !Object.values(c.crop).some(Boolean) && Object.values(c.fx).join() === '100,100,100,0,0,0' && !c.key.on) return { img: frame.canvas, w: iw, h: ih, pad: 0 };
   const sx = iw * c.crop.l / 100, sy = ih * c.crop.t / 100;
   const sw = Math.max(1, iw * (100 - c.crop.l - c.crop.r) / 100), sh = Math.max(1, ih * (100 - c.crop.t - c.crop.b) / 100);
-  const k = Math.min(1, (frame ? 3840 : 1600) / Math.max(sw, sh)), w = sw * k, h = sh * k;
-  const bw = c.border.w / c.size * Math.max(w, h), glow = e.glow / 100 * 0.05 * Math.max(w, h), pad = Math.ceil(bw + glow * 2) + 2;
-  // video bakes anew for every frame, so it reuses its canvases; setting the size clears them
+  const k = Math.min(1, (frame ? 3840 : 1600) / Math.max(sw, sh)), w = sw * k, h = sh * k, side = Math.max(w, h);
+  const bw = c.border.w / c.size * side, pad = Math.ceil(bw + v.glow / 100 * 0.1 * side) + 2;
+  // pictures that change on every frame reuse their canvases; setting the size clears them
   const sheet = (old?: OffscreenCanvas) => { const n = old ?? canvas(1, 1); n.width = Math.round(w + pad * 2); n.height = Math.round(h + pad * 2); return n; };
   const pic = sheet(last?.b.pic), p = pic.getContext('2d')!;
   p.save(); p.beginPath(); p.roundRect(pad, pad, w, h, c.radius / 100 * Math.min(w, h)); p.clip();
   const f = c.fx;
   p.filter = `brightness(${f.brightness}%) contrast(${f.contrast}%) saturate(${f.saturate}%) hue-rotate(${f.hue}deg) grayscale(${f.grayscale}%) sepia(${f.sepia}%)`;
   p.drawImage(img, sx, sy, sw, sh, pad, pad, w, h);
-  if (needsShader(c)) shadePixels(p, c, seed, pad);
-  if (e.blur) { // drawn slightly larger, so the soft edge falls outside and a full-frame picture stays solid
-    const r = e.blur / 100 * 0.05 * Math.max(w, h), g = r * 2.5;
-    p.filter = `blur(${r}px)`; p.globalCompositeOperation = 'copy'; p.drawImage(pic, -g, -g, pic.width + g * 2, pic.height + g * 2);
-  }
+  p.filter = 'none';
+  applyEffects(p, c, v, time, side, pad, true);
   p.restore(); // glow spreads past the edge of the picture, everything else stays inside it
-  if (e.glow) { p.filter = `blur(${glow}px) brightness(130%)`; p.globalCompositeOperation = 'screen'; p.globalAlpha = Math.min(1, e.glow / 60); p.drawImage(pic, 0, 0); }
+  applyMask(p, c.mask, w, h, pad);
+  applyGlow(p, v.glow, side);
   let out = pic;
   if (bw > 0) {
     out = sheet(last && last.b.img !== last.b.pic ? last.b.img as OffscreenCanvas : undefined);
@@ -435,7 +559,7 @@ function bake(asset: ImageAsset | undefined, c: ImageClip, t: number, frame: Fra
     o.drawImage(pic, 0, 0);
   }
   const b: Baked = { img: out, w, h, pad };
-  if (frame) { live.set(frame.canvas, { key, b: { ...b, pic } }); return b; }
+  if (own) { live.set(own, { key, b: { ...b, pic } }); return b; }
   baked.set(key, b);
   if (baked.size > 150) baked.delete(baked.keys().next().value!);
   return b;
@@ -451,6 +575,32 @@ export function frameSize(asset: { w: number; h: number }, crop: ImageClip['crop
   return Math.ceil((mode === 'fill' ? Math.max : Math.min)(p.w / u / w, p.h / u / h));
 }
 
+// Change a crop without moving what stays visible: the size and position settings make up for the new shape and centre.
+// ponytail: with keyframes on size or rotation the picture only stays put at local time t
+export function recrop(c: ImageClip, pic: { w: number; h: number }, p: Pick<Project, 'w' | 'h'>, crop: ImageClip['crop'], t: number) {
+  const long = (k: ImageClip['crop']) => Math.max(pic.w * (100 - k.l - k.r), pic.h * (100 - k.t - k.b)) / 100, u = Math.min(p.w, p.h) / 1080;
+  const old = c.crop, scale = valueAt(c, 'size', t) / long(old) * u, grown = long(crop) / long(old), r = valueAt(c, 'rot', t) * Math.PI / 180;
+  const dx = (crop.l - crop.r - old.l + old.r) / 200 * pic.w * scale * (c.flip ? -1 : 1), dy = (crop.t - crop.b - old.t + old.b) / 200 * pic.h * scale;
+  const by = { x: (dx * Math.cos(r) - dy * Math.sin(r)) / p.w, y: (dx * Math.sin(r) + dy * Math.cos(r)) / p.h };
+  for (const k of ['x', 'y'] as const) { c[k] += by[k]; c.keys[k]?.forEach(q => (q.v += by[k])); }
+  c.size *= grown; c.keys.size?.forEach(q => (q.v *= grown));
+  c.crop = crop;
+}
+// The crop after dragging a handle (n, s, e, w or two of them, 'move', or '' to only apply the shape) by dx, dy.
+// All in percent of the picture. shape: width / height to keep, 0 for any.
+export function dragCrop(c: ImageClip['crop'], handle: string, dx: number, dy: number, shape = 0): ImageClip['crop'] {
+  const MIN = 4;
+  if (handle === 'move') { const x = clamp(dx, -c.l, c.r), y = clamp(dy, -c.t, c.b); return { l: c.l + x, r: c.r - x, t: c.t + y, b: c.b - y }; }
+  const has = (k: string) => handle.includes(k);
+  const l = has('w') ? clamp(c.l + dx, 0, 100 - c.r - MIN) : c.l, r = has('e') ? clamp(c.r - dx, 0, 100 - c.l - MIN) : c.r, t = has('n') ? clamp(c.t + dy, 0, 100 - c.b - MIN) : c.t, b = has('s') ? clamp(c.b - dy, 0, 100 - c.t - MIN) : c.b;
+  if (!shape) return { l, r, t, b };
+  // the side opposite the handle stays; with no handle on an axis, its middle does
+  const cx = (100 + l - r) / 2, cy = (100 + t - b) / 2, roomX = has('w') ? 100 - r : has('e') ? 100 - l : 2 * Math.min(cx, 100 - cx), roomY = has('n') ? 100 - b : has('s') ? 100 - t : 2 * Math.min(cy, 100 - cy);
+  const w0 = 100 - l - r, h0 = 100 - t - b, want = has('e') || has('w') ? (has('n') || has('s') ? Math.max(w0, h0 * shape) : w0) : handle ? h0 * shape : Math.max(w0, h0 * shape);
+  const w = Math.min(want, roomX, roomY * shape), h = w / shape, left = has('w') ? 100 - r - w : has('e') ? l : cx - w / 2, top = has('n') ? 100 - b - h : has('s') ? t : cy - h / 2;
+  return { l: left, r: 100 - left - w, t: top, b: 100 - top - h };
+}
+
 // Place in a video file to show at project time t. Aims a little way into the output frame, so rounding never picks
 // a neighbouring source frame. Not halfway: that is exactly where a 60 fps source changes frame in a 30 fps reel.
 // tail: time it stays on screen after its end, under a transition.
@@ -460,30 +610,25 @@ export const sourceTime = (c: Clip, t: number, fps: number, tail = 0) => c.offse
 
 // The clip that takes over from each clip through a transition, by the id of the one leaving.
 export function leaving(p: Project) {
-  const next = new Map<string, ImageClip>(), pics = p.clips.filter((c): c is ImageClip => c.type === 'image' && !c.off);
+  const next = new Map<string, TextClip | ImageClip>(), pics = p.clips.filter((c): c is TextClip | ImageClip => c.type !== 'audio' && !c.off);
   for (const c of pics) {
     const o = c.trans.type !== 'none' && pics.find(o => o.track === c.track && o !== c && Math.abs(o.start + o.dur - c.start) < 2e-3);
     if (o) next.set(o.id, c);
   }
   return next;
 }
-const transDur = (c: ImageClip) => Math.max(0.001, Math.min(c.trans.dur, c.dur));
-export const tailOf = (next?: ImageClip) => (next ? transDur(next) : 0);
+const transDur = (c: VisualClip) => Math.max(0.001, Math.min(c.trans.dur, c.dur));
+export const tailOf = (next?: VisualClip) => (next ? transDur(next) : 0);
 
 // What moves a clip besides its own settings: transitions on either side, and the song's beat at a time in the clip.
-interface Drive { into?: (t: number) => Pose; out?: (t: number) => Pose; tail: number; beat: (t: number) => number }
+interface Drive { into?: (t: number) => Pose; out?: (t: number) => Pose; tail: number; beat: (t: number) => number; widest?: () => { w: number; h: number }; solid?: boolean }
 
 function place(c: VisualClip, t: number, W: number, H: number, u: number, d: Drive) {
-  const i = d.into?.(t) ?? ANIMS[c.in.type][1](clamp(t / Math.max(0.001, c.in.dur)), 1);
-  const o = d.out?.(t) ?? ANIMS[c.out.type][1](clamp((c.dur - t) / Math.max(0.001, c.out.dur)), 1);
-  const l = LOOPS[c.loop.type][1](t * c.loop.speed, c.loop.amount, d.beat(t));
-  const sum = (k: 'x' | 'y' | 'r') => (i[k] ?? 0) + (o[k] ?? 0) + (l[k] ?? 0);
-  return {
-    x: valueAt(c, 'x', t) * W + sum('x') * u, y: valueAt(c, 'y', t) * H + sum('y') * u,
-    s: (i.s ?? 1) * (o.s ?? 1) * (l.s ?? 1) * valueAt(c, 'size', t) / c.size,
-    r: valueAt(c, 'rot', t) + sum('r'),
-    a: valueAt(c, 'opacity', t) * (i.a ?? 1) * (o.a ?? 1), b: (i.b ?? 0) + (o.b ?? 0),
-  };
+  const i = d.into?.(t) ?? motionPose(c.in, clamp(t / Math.max(0.001, c.in.dur)), 1);
+  const o = d.out?.(t) ?? motionPose(c.out, clamp((c.dur - t) / Math.max(0.001, c.out.dur)), 1);
+  const q = mix(i, o, 'words' in c && c.loop.type === 'wave' ? {} : LOOPS[c.loop.type][1](t * c.loop.speed, c.loop.amount, d.beat(t)));
+  const x = valueAt(c, 'x', t) * W, y = valueAt(c, 'y', t) * H, size = valueAt(c, 'size', t) / c.size, rot = valueAt(c, 'rot', t);
+  return { ...q, x: x + q.x * u, y: y + q.y * u, s: q.s * size, r: rot + q.r, a: valueAt(c, 'opacity', t) * q.a, rest: { x, y, s: size, r: rot } };
 }
 
 const scratch: Record<string, OffscreenCanvasRenderingContext2D> = {};
@@ -511,20 +656,28 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
   const u = Math.min(W, H) / 1080, local = time - c.start;
   const text = c.type === 'text' ? prepText(ctx, c, W, u) : null;
   const state = (t: number) => ({ p: place(c, t, W, H, u, drive), units: c.type === 'text' ? textUnits(c, text!, t) : [] });
+  const fx = strengths(c, local, drive.beat(local), mix(drive.into?.(local) ?? motionPose(c.in, clamp(local / Math.max(0.001, c.in.dur)), 1), drive.out?.(local) ?? motionPose(c.out, clamp((c.dur - local) / Math.max(0.001, c.out.dur)), 1)).fx);
   let frame: Frame;
   if (c.type === 'image' && c.below) { const g = layer('below', W, H); g.drawImage(ctx.canvas, 0, 0); frame = { canvas: g.canvas, timestamp: ++snapshots }; }
   else if (asset?.type === 'video') frame = frames?.get(c.id);
   const still = asset?.type === 'image' ? asset : undefined;
   const back = c.type === 'image' && c.backdrop && (frame ? backdrop(frame.canvas, frame.canvas.width, frame.canvas.height, W, H) : still && backdrop(frameAt(still, local * c.speed + c.offset)[0], still.w, still.h, W, H));
   const paint = (g: Ctx, t: number, st: ReturnType<typeof state>) => {
-    const { p, units } = st;
-    if (back) g.drawImage(back, p.x - valueAt(c, 'x', t) * W, p.y - valueAt(c, 'y', t) * H, W, H); // moves with a transition, not with the clip's own position
+    const { p, units } = st, b = c.type === 'image' ? bake(still, c, t * c.speed + c.offset, frame, fx, time) : null, k = c.size * u / Math.max(b?.w ?? 1, b?.h ?? 1);
+    const [bw, bh] = c.type === 'text' ? [text!.full.w + text!.px * 0.5, text!.full.h + text!.px * 0.3] : b ? [b.w * k, b.h * k] : [0, 0]; // room for swashes around text
     g.save();
-    g.translate(p.x, p.y); g.rotate(p.r * Math.PI / 180); g.scale(p.s, p.s);
+    if (p.sweep < 1) { g.beginPath(); g.rect(0, 0, W * p.sweep, H); g.clip(); }
+    if (p.iris < 1) { g.beginPath(); g.arc(W / 2, H / 2, p.iris * Math.hypot(W, H) / 2, 0, 7); g.clip(); }
+    if (back) g.drawImage(back, p.x - valueAt(c, 'x', t) * W, p.y - valueAt(c, 'y', t) * H, W, H); // moves with a transition, not with the clip's own position
+    if (p.cut || p.wipe < 1) {
+      g.translate(p.rest.x, p.rest.y); g.rotate(p.rest.r * Math.PI / 180); g.scale(p.rest.s, p.rest.s);
+      g.beginPath(); g.rect(-bw / 2, -bh / 2, bw * p.wipe, bh); g.clip(); g.resetTransform();
+    }
+    g.translate(p.x, p.y); g.rotate(p.r * Math.PI / 180); g.transform(p.s * p.sx, 0, Math.tan(p.skew * Math.PI / 180) * p.s, p.s * p.sy, 0, 0); g.translate(0, p.h * bh);
     if (c.type === 'text') {
       g.font = fontOf(c, text!.px); g.letterSpacing = `${c.spacing * u}px`;
       g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
-      const box = c.box.a > 0 ? boxSize(c, text!, t) : null;
+      const box = c.box.a > 0 ? drive.widest?.() ?? boxSize(c, text!, t) : null;
       if (box) {
         const pad = c.box.pad * u, w = box.w + pad * 2, h = box.h + pad;
         g.globalAlpha = c.box.a; g.fillStyle = c.box.color;
@@ -532,21 +685,19 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
       }
       for (const pass of c.border.w ? ['stroke', 'fill'] : ['fill']) for (const n of units) {
         g.save();
-        g.translate(n.x + (n.an.x ?? 0) * u, n.y + (n.an.y ?? 0) * u);
-        g.rotate((n.an.r ?? 0) * Math.PI / 180); g.scale((n.an.s ?? 1) * n.k, (n.an.s ?? 1) * n.k);
-        g.globalAlpha = n.an.a ?? 1;
-        if ((n.an.b ?? 0) > 0.3) g.filter = `blur(${n.an.b! * u}px)`;
+        const q = n.an, s = q.s * n.k, tall = text!.px * n.k * 1.25;
+        g.translate(n.x, n.y); g.rotate(n.r);
+        if (q.cut || q.wipe < 1) { const wide = q.cut ? W : n.w + tall * 0.4; g.beginPath(); g.rect(-wide / 2, -tall / 2, wide * q.wipe, tall); g.clip(); }
+        g.translate(q.x * u, q.y * u + q.h * tall); g.rotate(q.r * Math.PI / 180); g.transform(s * q.sx, 0, Math.tan(q.skew * Math.PI / 180) * s, s * q.sy, 0, 0);
+        g.globalAlpha = clamp(q.a);
+        if (q.b > 0.3) g.filter = `blur(${q.b * u}px)`;
         if (pass === 'stroke') { g.strokeStyle = c.border.color; g.lineWidth = c.border.w * 2 * u / n.k; g.strokeText(n.s, 0, 0); }
         else { g.fillStyle = c.gradient ? shade(g, text!.px, n.color, c.color2) : n.color; g.fillText(n.s, 0, 0); }
         g.restore();
       }
-    } else {
-      const b = bake(still, c, t * c.speed + c.offset, frame);
-      if (b) {
-        const k = c.size * u / Math.max(b.w, b.h);
-        if (c.flip) g.scale(-1, 1);
-        g.drawImage(b.img, -(b.w / 2 + b.pad) * k, -(b.h / 2 + b.pad) * k, b.img.width * k, b.img.height * k);
-      }
+    } else if (b) {
+      if (c.flip) g.scale(-1, 1);
+      g.drawImage(b.img, -(b.w / 2 + b.pad) * k, -(b.h / 2 + b.pad) * k, b.img.width * k, b.img.height * k);
     }
     g.restore();
   };
@@ -554,7 +705,7 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
   // Motion blur: average the frame over the time a camera shutter would stay open.
   const a = state(local), shut = Math.min(c.dur + drive.tail - 1e-4, local + c.mblur / 40), z = c.mblur ? state(shut) : a;
   const moved = Math.hypot(a.p.x - z.p.x, a.p.y - z.p.y) > 1 || Math.abs(a.p.s - z.p.s) * c.size * u > 2 || Math.abs(a.p.r - z.p.r) > 0.4
-    || a.units.some((n, i) => { const m = z.units[i]; return m && m.s === n.s && Math.hypot(n.x + (n.an.x ?? 0) * u - m.x - (m.an.x ?? 0) * u, n.y + (n.an.y ?? 0) * u - m.y - (m.an.y ?? 0) * u) > 1; });
+    || a.units.some((n, i) => { const m = z.units[i]; return m && m.s === n.s && Math.hypot(n.x + n.an.x * u - m.x - m.an.x * u, n.y + n.an.y * u - m.y - m.an.y * u) > 1; });
   let src = layer('one', W, H);
   if (!moved) paint(src, local, a);
   else {
@@ -564,9 +715,14 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
       const t = lerp(local, shut, i / (BLUR_STEPS - 1));
       if (i) src = layer('one', W, H);
       paint(src, t, state(t));
+      if (!i && drive.solid) ctx.drawImage(src.canvas, 0, 0); // sharp underneath, or the background shows through where two blurred edges meet
       acc.drawImage(src.canvas, 0, 0);
     }
     src = acc;
+  }
+  if (c.type === 'text' && fx.any) { // pictures get theirs in bake()
+    const g = layer('fx', W, H); g.drawImage(src.canvas, 0, 0);
+    applyEffects(g, c, fx.v, time, Math.max(W, H), 0, false); applyGlow(g, fx.v.glow, Math.max(W, H)); src = g;
   }
 
   ctx.save();
@@ -597,22 +753,57 @@ export function render(ctx: Ctx, p: Project, t: number, assets: Assets, frames?:
   g.addColorStop(0, c1); g.addColorStop(1, c2);
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
   const next = leaving(p), beat = beatPulse(p, assets), u = Math.min(W, H) / 1080;
-  const pose = (c: ImageClip, q: number) => TRANS[c.trans.type][1](clamp(q / transDur(c)), W / u, H / u);
+  const pose = (c: VisualClip, q: number) => TRANS[c.trans.type][1](clamp(q / transDur(c)), W / u, H / u);
   for (const c of stack(p, t, next)) {
-    const n = next.get(c.id), arrives = c.type === 'image' && c.trans.type !== 'none' ? c : null;
+    const n = next.get(c.id), arrives = c.trans.type !== 'none' ? c : null;
+    // The clip leaving stays solid under one that covers the frame. Under text or a sticker it would show, so it fades.
+    const b = n?.type === 'image' && !n.key.on && n.mask.type === 'none' && bounds(ctx, n, t, assets), covered = !!b && ((n as ImageClip).backdrop || (!b.r && b.w >= W - 1 && b.h >= H - 1));
+    const leave = (s: number) => { const q = pose(n!, s - c.dur)[0]; return covered || q.a !== undefined ? q : { ...q, a: 1 - smooth(clamp((s - c.dur) / transDur(n!))) }; };
     drawClip(ctx, c, t, W, H, {
-      into: arrives ? s => pose(arrives, s)[1] : undefined, out: n && (s => pose(n, s - c.dur)[0]), tail: tailOf(n), beat: s => beat(c.start + s),
+      into: arrives ? s => pose(arrives, s)[1] : undefined, out: n && leave, tail: tailOf(n), solid: !!n && covered && c.type === 'image' && c.blend === 'source-over' && valueAt(c, 'opacity', t - c.start) === 1 && pose(n, t - c.start - c.dur)[0].a === undefined && t >= c.start + c.dur, beat: s => beat(c.start + s), widest: c.type === 'text' && c.lyric && c.box.same ? () => lyricBox(ctx, p.clips) : undefined,
     }, c.type === 'image' ? assets.get(c.asset) : undefined, frames);
     const q = arrives ? (t - c.start) / transDur(arrives) : 1, veil = arrives && VEIL[arrives.trans.type];
     if (veil && q < 1) { ctx.save(); ctx.globalAlpha = 1 - Math.abs(2 * q - 1); ctx.fillStyle = veil; ctx.fillRect(0, 0, W, H); ctx.restore(); }
   }
 }
 
-// Resting box of a clip in canvas pixels, for selection handles and hit tests.
-export function bounds(ctx: Ctx, c: TextClip | ImageClip, time: number, assets: Assets) {
+// The space the largest lyric on the timeline takes up. Measured again when a lyric changes or one of their fonts arrives.
+let largest = { key: '', w: 0, h: 0 };
+export function lyricBox(ctx: Ctx, clips: Clip[]) {
+  const { width: W, height: H } = ctx.canvas, u = Math.min(W, H) / 1080, all = clips.filter((c): c is TextClip => c.type === 'text' && c.lyric && !c.off);
+  const probe = [...new Set(all.map(c => fontOf(c, 40)))].map(f => { ctx.font = f; ctx.letterSpacing = '0px'; return ctx.measureText('Hamburg').width; });
+  const key = JSON.stringify([W, H, probe, all.map(c => [c.words, c.font, c.weight, c.italic, c.size, c.caps, c.spacing, c.leading, c.wrap])]);
+  if (key !== largest.key) { const s = all.map(c => prepText(ctx, c, W, u).full); largest = { key, w: Math.max(0, ...s.map(b => b.w)), h: Math.max(0, ...s.map(b => b.h)) }; }
+  return largest;
+}
+// Where each word on screen is, as boxes like bounds() gives.
+export function wordBoxes(ctx: Ctx, c: TextClip, time: number) {
+  const { width: W, height: H } = ctx.canvas, u = Math.min(W, H) / 1080, t = time - c.start, m = prepText(ctx, c, W, u), s = valueAt(c, 'size', t) / c.size, rot = valueAt(c, 'rot', t), r = rot * Math.PI / 180;
+  const at = new Map<number, { l: number; r: number; t: number; b: number }>();
+  for (const q of textUnits(c, m, t)) {
+    const o = at.get(q.i) ?? { l: Infinity, r: -Infinity, t: Infinity, b: -Infinity }, h = m.px * q.k * 0.5;
+    at.set(q.i, { l: Math.min(o.l, q.x - q.w / 2), r: Math.max(o.r, q.x + q.w / 2), t: Math.min(o.t, q.y - h), b: Math.max(o.b, q.y + h) });
+  }
+  return [...at].map(([i, o]) => { const x = (o.l + o.r) / 2 * s, y = (o.t + o.b) / 2 * s; return { i, x: valueAt(c, 'x', t) * W + x * Math.cos(r) - y * Math.sin(r), y: valueAt(c, 'y', t) * H + x * Math.sin(r) + y * Math.cos(r), w: (o.r - o.l) * s, h: (o.b - o.t) * s, r: rot }; });
+}
+// Put these words on a line of their own, then size every line of the clip to fill the width.
+export function separateWords(ctx: Ctx, c: TextClip, picked: number[], width: number) {
+  const { width: W, height: H } = ctx.canvas, u = Math.min(W, H) / 1080, last = c.words.length - 1;
+  c.words.forEach((w, i) => { delete w.size; if (i < last && picked.includes(i) !== picked.includes(i + 1)) w.br = true; });
+  const m = prepText(ctx, { ...c, wrap: 99 }, W, u), lines: number[][] = [[]];
+  c.words.forEach((w, i) => { lines.at(-1)!.push(i); if (w.br && i < last) lines.push([]); });
+  for (const l of lines) {
+    const [a, b] = [m.full.pos[l[0]], m.full.pos[l.at(-1)!]], natural = b.x + m.widths[l.at(-1)!] / 2 - a.x + m.widths[l[0]] / 2;
+    const k = Math.min(Math.min(width, c.wrap * W) * 0.995 / natural, H * 0.2 / m.px); // a single short word stops at a fifth of the frame's height
+    for (const i of l) c.words[i].size = Math.floor(k * 1000) / 1000;
+  }
+}
+
+// Resting box of a clip in canvas pixels, for selection handles and hit tests. With clips given, lyrics all get the box of the largest one.
+export function bounds(ctx: Ctx, c: TextClip | ImageClip, time: number, assets: Assets, clips?: Clip[]) {
   const { width: W, height: H } = ctx.canvas, u = Math.min(W, H) / 1080, t = time - c.start;
   let w: number, h: number;
-  if (c.type === 'text') ({ w, h } = prepText(ctx, c, W, u).full);
+  if (c.type === 'text') ({ w, h } = clips && c.lyric ? lyricBox(ctx, clips) : prepText(ctx, c, W, u).full);
   else {
     const a = c.below ? { type: 'below' as const, w: W, h: H } : assets.get(c.asset);
     if (!a || a.type === 'audio') return null;
@@ -707,7 +898,7 @@ export const beatTimes = (p: Project, assets: Assets) => songClips(p).flatMap(c 
 }).sort((a, b) => a - b);
 // How hard the last beat is still felt at a time in the project: 1 as it hits, fading over about a third of a second.
 function beatPulse(p: Project, assets: Assets) {
-  if (!p.clips.some(c => c.type !== 'audio' && c.loop.type === 'beat')) return () => 0;
+  if (!p.clips.some(c => c.type !== 'audio' && (c.loop.type === 'beat' || c.fxMove === 'beat'))) return () => 0;
   const beats = beatTimes(p, assets);
   return (t: number) => { const last = beats.findLast(b => b <= t); return last === undefined ? 0 : Math.exp(-(t - last) * 8); };
 }

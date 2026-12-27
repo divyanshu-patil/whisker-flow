@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { canRedo, canUndo, editOne, flush, importFiles, saveCopy, setUi, startNew, undo, useStore } from './store.ts';
+import { canRedo, canUndo, editOne, flush, importFiles, S as state, saveCopy, select, setUi, startNew, undo, useStore } from './store.ts';
 import { onKeyDown } from './shortcuts.ts';
 import LeftPanel from './components/LeftPanel.tsx';
 import Viewer from './components/Viewer.tsx';
@@ -8,22 +8,30 @@ import Timeline from './components/Timeline.tsx';
 import Deliver, { RenderQueue } from './components/Deliver.tsx';
 import Dialog from './components/Dialog.tsx';
 import ContextMenu from './components/ContextMenu.tsx';
+import WordPop from './components/WordPop.tsx';
 import ShortcutHelp from './components/ShortcutHelp.tsx';
 import Icon from './components/Icon.tsx';
 
 const App = () => {
-  const S = useStore(), picker = useRef<HTMLInputElement>(null);
+  const S = useStore(), picker = useRef<HTMLInputElement>(null), overlay = useRef(false);
   const [dialog, setDialog] = useState<'new' | 'keys' | null>(null), [dropping, setDropping] = useState(false);
   const [left, setLeft] = useState(true), [right, setRight] = useState(true), deliver = S.page === 'deliver';
 
   useEffect(() => {
     // a clicked button should not swallow the next press of Space
     const onClick = (e: MouseEvent) => { if (e.detail) (e.target as HTMLElement).closest<HTMLElement>('button, summary')?.blur(); };
-    addEventListener('keydown', onKeyDown); addEventListener('click', onClick); addEventListener('pointerdown', flush, true);
-    return () => { removeEventListener('keydown', onKeyDown); removeEventListener('click', onClick); removeEventListener('pointerdown', flush, true); };
+    // pressing on anything that is not a control or a clip lets go of the selection. The inspector and ruler work on it, so they keep it.
+    const away = (e: PointerEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.button || state.tap || !(state.sel.length || state.gap) || el.closest('#right, #ruler, #menu, #wordpop, #crop, #cropbar, #frame, #grip, .lane, .asset, .line, dialog, button, input, select, textarea, summary, label')) return;
+      if (e.offsetX > el.clientWidth || e.offsetY > el.clientHeight) return; // a scrollbar
+      select([]);
+    };
+    addEventListener('keydown', onKeyDown); addEventListener('click', onClick); addEventListener('pointerdown', flush, true); addEventListener('pointerdown', away, true);
+    return () => { removeEventListener('pointerdown', away, true); removeEventListener('keydown', onKeyDown); removeEventListener('click', onClick); removeEventListener('pointerdown', flush, true); };
   }, []);
 
-  const pick = (accept: string) => { const el = picker.current!; el.accept = accept; el.value = ''; el.click(); };
+  const pick = (accept: string, over = false) => { const el = picker.current!; overlay.current = over; el.accept = accept; el.value = ''; el.click(); };
   const hasFiles = (e: DragEvent) => e.dataTransfer.types.includes('Files');
 
   return (
@@ -51,7 +59,7 @@ const App = () => {
       {deliver ? <Deliver /> : left && <LeftPanel pick={pick} />}
       <Viewer pick={pick} />
       {deliver ? <RenderQueue /> : right && <Inspector />}
-      <Timeline />
+      <Timeline pick={pick} />
 
       <footer role="tablist" aria-label="Pages">
         {(['edit', 'deliver'] as const).map(p => (
@@ -59,7 +67,7 @@ const App = () => {
         ))}
       </footer>
 
-      <input id="picker" ref={picker} type="file" multiple hidden onChange={e => void importFiles(e.target.files ?? [])} />
+      <input id="picker" ref={picker} type="file" multiple hidden onChange={e => void importFiles(e.target.files ?? [], undefined, overlay.current)} />
       {dialog === 'keys' && <ShortcutHelp close={() => setDialog(null)} />}
       {dialog === 'new' && (
         <Dialog label="Start a new project" close={() => setDialog(null)}>
@@ -73,6 +81,7 @@ const App = () => {
         </Dialog>
       )}
       <ContextMenu />
+      <WordPop />
       {S.toast && <div id="toast" role="status">{S.toast}</div>}
     </div>
   );

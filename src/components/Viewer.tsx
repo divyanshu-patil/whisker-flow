@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
-import { bounds, clamp, clipText, isActive, projectEnd, render, SAFE, stack, valueAt } from '../engine.ts';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react';
+import { bounds, clamp, clipText, dragCrop, isActive, newClip, projectEnd, recrop, render, SAFE, stack, valueAt, wordBoxes } from '../engine.ts';
 import { ensureFonts } from '../fonts.ts';
 import { formatTimecode } from '../timecode.ts';
-import { commit, edit, isLocked, jumpEdit, onTick, pause, seek, select, selected, setUi, shuttle, tapEnd, tapHit, toast, toggleMute, togglePlay, useStore } from '../store.ts';
+import { addOverlay, commit, edit, isLocked, jumpEdit, onTick, pause, pictureOf, seek, select, selected, setCrop, setCropShape, setUi, shuttle, tapEnd, tapHit, toast, toggleCrop, toggleMute, togglePlay, useStore } from '../store.ts';
 import type { ImageClip, TextClip } from '../types.ts';
 import { VideoFrames } from '../video.ts';
 import Icon from './Icon.tsx';
+import { ASSET_TYPE } from './LeftPanel.tsx';
 import Timecode from './Timecode.tsx';
 
 type Box = NonNullable<ReturnType<typeof bounds>>;
@@ -14,11 +15,23 @@ const inside = (b: Box, x: number, y: number) => { // is the point in the rotate
   return Math.abs(dx * Math.cos(r) - dy * Math.sin(r)) <= b.w / 2 && Math.abs(dx * Math.sin(r) + dy * Math.cos(r)) <= b.h / 2;
 };
 
+const SHAPES: [string, number][] = [['Free', 0], ['9:16', 9 / 16], ['4:5', 4 / 5], ['1:1', 1], ['4:3', 4 / 3], ['16:9', 16 / 9]];
+// The clip as it would look without its crop, in the same place, and still: what you see while cropping.
+function uncropped(c: ImageClip, pic: { w: number; h: number }, p: { w: number; h: number }, t: number) {
+  const { trans, border, shadow, mask, effects, loop, radius, backdrop } = newClip('image'), k: ImageClip = { ...structuredClone(c), trans, border, shadow, mask, effects, loop, radius, backdrop, mblur: 0, in: { type: 'none', dur: 0 }, out: { type: 'none', dur: 0 } };
+  recrop(k, pic, p, { l: 0, t: 0, r: 0, b: 0 }, t);
+  return k;
+}
+
 const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
   const S = useStore(), p = S.project;
-  const host = useRef<HTMLDivElement>(null), view = useRef<HTMLCanvasElement>(null), box = useRef<HTMLDivElement>(null), queued = useRef(0);
+  const host = useRef<HTMLDivElement>(null), view = useRef<HTMLCanvasElement>(null), box = useRef<HTMLDivElement>(null), cropBox = useRef<HTMLDivElement>(null), words = useRef<HTMLDivElement>(null), queued = useRef(0);
   const [size, setSize] = useState([270, 480]), [guides, setGuides] = useState([false, false]);
   const current = () => selected().find((c): c is TextClip | ImageClip => c.type !== 'audio' && !c.off && isActive(c, S.time));
+
+  const cropping = () => { const c = S.crop && !S.playing && S.page === 'edit' ? current() : undefined; return c?.type === 'image' && c.id === S.crop ? c : undefined; };
+  // Lay an element over a box on the canvas.
+  const cover = (el: HTMLElement, b: Box, k: number) => Object.assign(el.style, { width: `${b.w * k}px`, height: `${b.h * k}px`, transform: `translate(${(b.x - b.w / 2) * k}px, ${(b.y - b.h / 2) * k}px) rotate(${b.r}deg)` });
 
   // video pictures arrive a moment after they are asked for, then trigger another paint
   const [frames] = useState(() => new VideoFrames(1920, () => repaint()));
@@ -28,12 +41,18 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
     const cv = view.current, ctx = cv?.getContext('2d', { alpha: false });
     if (!cv || !ctx || !box.current) return;
     frames.load(S.project, S.time, S.assets, S.project.fps, S.playing ? 1 : 0).catch(console.error);
-    render(ctx, S.project, S.time, S.assets, frames);
-    const c = S.playing || S.page !== 'edit' ? undefined : current(), b = c && bounds(ctx, c, S.time, S.assets);
+    const cut = cropping(), pic = cut && pictureOf(cut), full = cut && pic ? uncropped(cut, pic, S.project, S.time - cut.start) : null;
+    render(ctx, full ? { ...S.project, clips: S.project.clips.map(k => (k === cut ? full : k)) } : S.project, S.time, S.assets, frames);
+    if (cropBox.current) { const f = full && bounds(ctx, full, S.time, S.assets); cropBox.current.hidden = !f; if (f) cover(cropBox.current, f, cv.clientWidth / cv.width); }
+    const c = S.playing || S.page !== 'edit' || full ? undefined : current(), b = c && bounds(ctx, c, S.time, S.assets, S.project.clips);
+    if (words.current) {
+      const at = c?.type === 'text' && S.words ? wordBoxes(ctx, c, S.time) : [];
+      [...words.current.children].forEach((el, i) => { const w = at.find(w => w.i === i); (el as HTMLElement).hidden = !w; if (w) cover(el as HTMLElement, w, cv.clientWidth / cv.width); });
+    }
     box.current.hidden = !b;
     if (b) {
       const k = cv.clientWidth / cv.width;
-      Object.assign(box.current.style, { width: `${b.w * k}px`, height: `${b.h * k}px`, transform: `translate(${(b.x - b.w / 2) * k}px, ${(b.y - b.h / 2) * k}px) rotate(${b.r}deg)` });
+      cover(box.current, b, k);
       // keep the rotate handle reachable when the clip is larger than the viewer
       const f = cv.getBoundingClientRect(), s = host.current!.getBoundingClientRect(), r = b.r * Math.PI / 180, d = b.h * k / 2 + 22;
       const seen = (sign: number) => { const x = f.left + b.x * k + Math.sin(r) * d * sign, y = f.top + b.y * k - Math.cos(r) * d * sign; return x > s.left + 6 && x < s.right - 6 && y > s.top + 6 && y < s.bottom - 6; };
@@ -62,14 +81,15 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
 
   const down = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button || S.playing || S.tap || S.page !== 'edit') return;
+    if (S.crop) return setUi({ crop: null }); // pressing outside the crop finishes it
     const cv = view.current!, ctx = cv.getContext('2d')!, rect = cv.getBoundingClientRect(), z = cv.width / rect.width;
     const at = (ev: { clientX: number; clientY: number }) => [(ev.clientX - rect.left) * z, (ev.clientY - rect.top) * z];
     const [x0, y0] = at(e), handle = (e.target as HTMLElement).dataset.h;
     let c = handle ? current() : undefined;
     if (!c) {
-      c = stack(p, S.time).reverse().find(c => { const b = !isLocked(c) && !(c.type === 'image' && c.below) && isActive(c, S.time) && bounds(ctx, c, S.time, S.assets); return b && inside(b, x0, y0); });
+      c = stack(p, S.time).reverse().find(c => { const b = !isLocked(c) && !(c.type === 'image' && c.below) && isActive(c, S.time) && bounds(ctx, c, S.time, S.assets, p.clips); return b && inside(b, x0, y0); });
       if (!c) return select([]);
-      if (!S.sel.includes(c.id)) select([c.id]);
+      if (!S.sel.includes(c.id)) select([c.id]); else if (S.words) setUi({ words: null, pop: null });
     }
     if (isLocked(c)) return;
     e.preventDefault(); // no text selection while dragging
@@ -95,6 +115,40 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
     addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
   };
 
+  // Double-click: pick a word of a text, or crop a picture.
+  const twice = (e: MouseEvent) => {
+    const c = S.playing || S.tap || S.crop || S.page !== 'edit' ? undefined : current(), cv = view.current!, rect = cv.getBoundingClientRect(), z = cv.width / rect.width;
+    if (!c || isLocked(c)) return;
+    if (c.type === 'image') return toggleCrop();
+    const x = (e.clientX - rect.left) * z, y = (e.clientY - rect.top) * z, hit = wordBoxes(cv.getContext('2d')!, c, S.time).find(b => inside(b, x, y));
+    if (hit) setUi({ words: [hit.i], pop: { x: e.clientX, y: rect.top + (hit.y - hit.h / 2) / z } });
+  };
+  const text = S.words && !S.playing ? selected().find((c): c is TextClip => c.type === 'text') : undefined;
+  // Press a word to add or drop it, or drag across several.
+  const pickWord = (i: number, e: PointerEvent) => {
+    e.stopPropagation(); e.preventDefault();
+    const now = S.words ?? [], next = now.includes(i) ? now.filter(k => k !== i) : [...now, i].sort((a, b) => a - b), at = { x: e.clientX, y: S.pop?.y ?? e.clientY - 20 };
+    if (next.length) setUi({ words: next, pop: at });
+    const over = (ev: globalThis.PointerEvent) => { const j = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null)?.dataset.word; if (j !== undefined && +j !== i) setUi({ words: text!.words.map((_, k) => k).filter(k => k >= Math.min(i, +j) && k <= Math.max(i, +j)), pop: at }); };
+    const up = () => { removeEventListener('pointermove', over); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); };
+    addEventListener('pointermove', over); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  };
+
+  const cut = cropping(), side = (c: ImageClip) => (c.flip ? { ...c.crop, l: c.crop.r, r: c.crop.l } : c.crop); // as seen on screen
+  const cropDown = (e: PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation(); e.preventDefault();
+    const h = (e.target as HTMLElement).dataset.crop, pic = cut && pictureOf(cut), el = cropBox.current!, w = el.clientWidth, t = el.clientHeight, r = -valueAt(cut!, 'rot', S.time - cut!.start) * Math.PI / 180;
+    if (e.button || !cut || !pic) return;
+    if (!h) return setUi({ crop: null });
+    const from = side(cut), move = (ev: globalThis.PointerEvent) => {
+      const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
+      const next = dragCrop(from, h, (dx * Math.cos(r) - dy * Math.sin(r)) / w * 100, (dx * Math.sin(r) + dy * Math.cos(r)) / t * 100, S.cropShape * pic.h / pic.w);
+      setCrop(cut, cut.flip ? { ...next, l: next.r, r: next.l } : next);
+    };
+    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); commit(); };
+    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  };
+
   const tap = S.tap, tapWord = (i: number) => {
     const u = tap?.units[i], c = p.clips.find(c => c.id === u?.[0]);
     return u && c?.type === 'text' ? (tap.byWord ? c.words[u[1]].w : clipText(c)) : '';
@@ -102,7 +156,9 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
   return (
     <main id="viewer">
       <div id="stage" ref={host}>
-        <div id="frame" style={{ width: size[0], height: size[1] }} onPointerDown={down}>
+        <div id="frame" style={{ width: size[0], height: size[1] }} onPointerDown={down} onDoubleClick={twice}
+          onDragOver={e => { if (e.dataTransfer.types.includes(ASSET_TYPE)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
+          onDrop={e => { const id = e.dataTransfer.getData(ASSET_TYPE), r = e.currentTarget.getBoundingClientRect(); if (id) { e.preventDefault(); addOverlay(id, { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }); } }}>
           <canvas ref={view} role="img" aria-label="Video preview" width={Math.round(size[0] * k)} height={Math.round(size[1] * k)} />
           {S.safe && (
             <div id="safe" aria-hidden="true" style={{ '--top': `${SAFE.top * 100}%`, '--bottom': `${SAFE.bottom * 100}%`, '--side': `${SAFE.side * 100}%`, '--rail': `${SAFE.rail * 100}%`, '--railtop': `${SAFE.railTop * 100}%` } as CSSProperties}>
@@ -111,11 +167,24 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
           )}
           {guides[0] && <div className="guide gx" />}{guides[1] && <div className="guide gy" />}
           <div id="box" ref={box} hidden>{['nw', 'ne', 'sw', 'se', 'rot'].map(h => <i key={h} data-h={h} className={h} />)}</div>
+          {text && <div ref={words}>{text.words.map((w, i) => <i key={i} data-word={i} title={w.w} className={S.words!.includes(i) ? 'word on' : 'word'} onPointerDown={e => pickWord(i, e)} />)}</div>}
+          {cut && (
+            <div id="crop" ref={cropBox} hidden onPointerDown={cropDown} onDoubleClick={e => { e.stopPropagation(); setUi({ crop: null }); }}>
+              <div className="shade"><i style={{ left: `${side(cut).l}%`, right: `${side(cut).r}%`, top: `${cut.crop.t}%`, bottom: `${cut.crop.b}%` }} /></div>
+              <div className="window" data-crop="move" style={{ left: `${side(cut).l}%`, right: `${side(cut).r}%`, top: `${cut.crop.t}%`, bottom: `${cut.crop.b}%` }}>{['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'].map(h => <b key={h} data-crop={h} className={h} />)}</div>
+            </div>
+          )}
           {!p.clips.length && (
             <div id="empty"><b>drop your song here</b><p>Add a lyrics file, videos and images too. You can drop them all at once.</p>
               <button className="main" onClick={() => pick('')}>Import media</button></div>
           )}
         </div>
+        {cut && (
+          <div id="cropbar" role="toolbar" aria-label="Crop">
+            {SHAPES.map(([name, v]) => <button key={name} className={S.cropShape === v ? 'on' : ''} aria-pressed={S.cropShape === v} onClick={() => setCropShape(cut, v)}>{name}</button>)}
+            <button onClick={() => { setUi({ cropShape: 0 }); setCrop(cut, { l: 0, t: 0, r: 0, b: 0 }); }}>Reset</button><button className="main" onClick={() => setUi({ crop: null })}>Done</button>
+          </div>
+        )}
         {tap && (
           <div id="tap" role="group" aria-label="Tap sync">
             <p>Press Space as each {tap.byWord ? 'word' : 'line'} is sung</p>
@@ -135,6 +204,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
           <button className="ghost" title="Next edit (Down)" onClick={() => jumpEdit(1)}><Icon n="next" /></button>
           <button className="ghost" title="Go to end (End)" onClick={() => seek(projectEnd(p))}><Icon n="end" /></button>
           <button className={S.loop ? 'ghost on' : 'ghost'} aria-pressed={S.loop} title="Loop. Uses the in and out points if you set them." onClick={() => setUi({ loop: !S.loop })}><Icon n="loop" /></button>
+          <button className={S.crop ? 'ghost on' : 'ghost'} aria-pressed={!!S.crop} title="Crop the selected image or video with the mouse (C)" onClick={toggleCrop}><Icon n="crop" /></button>
           <button className={S.safe ? 'ghost on' : 'ghost'} aria-pressed={S.safe} aria-label="Reels safe area" title="Show what Instagram covers. This is never in the render." onClick={() => setUi({ safe: !S.safe })}><Icon n="phone" /></button>
           <button className={S.muted ? 'ghost on' : 'ghost'} aria-pressed={S.muted} aria-label="Mute preview" title="Mute the preview. Renders keep their sound." onClick={toggleMute}><Icon n={S.muted ? 'muted' : 'sound'} /></button>
         </div>

@@ -1,6 +1,6 @@
 import { projectEnd } from './engine.ts';
 import {
-  S, addTitle, addTransition, copySelected, duplicateSelected, flush, jumpEdit, moveLayer, nudge, paste, pasteAttributes, pause, removeSelected, saveCopy, seek, select, selectAll,
+  S, addTitle, addTransition, copySelected, duplicateSelected, flush, jumpEdit, moveLayer, nudge, paste, pasteAttributes, pause, removeSelected, saveCopy, seek, select, selectAll, toggleCrop,
   setRange, setUi, setZoom, shuttle, splitAtPlayhead, tapEnd, tapHit, toggleEnabled, toggleLink, toggleMarker, togglePlay, trimToPlayhead, undo, zoomToFit,
 } from './store.ts';
 
@@ -38,7 +38,7 @@ export const SHORTCUTS: Record<string, Shortcut[]> = {
     { combos: ['shift+['], label: 'Trim start to playhead', run: () => trimToPlayhead('l') },
     { combos: ['shift+]'], label: 'Trim end to playhead', run: () => trimToPlayhead('r') },
     { combos: ['backspace'], label: 'Delete and leave a gap', run: () => removeSelected() },
-    { combos: ['shift+backspace', 'delete'], label: 'Ripple delete', run: () => removeSelected(true) },
+    { combos: ['shift+backspace', 'delete', 'shift+delete'], label: 'Ripple delete a clip or a picked gap', run: () => removeSelected(true) },
     { combos: ['d'], label: 'Enable or disable clip', run: toggleEnabled },
     { combos: ['mod+alt+l'], label: 'Link or unlink clips', run: toggleLink },
     { combos: [','], label: 'Nudge one frame left', run: () => nudge(-1) },
@@ -52,6 +52,7 @@ export const SHORTCUTS: Record<string, Shortcut[]> = {
     { combos: ['mod+d'], label: 'Duplicate', run: duplicateSelected },
     { combos: ['mod+a'], label: 'Select all', run: selectAll },
     { combos: ['escape', 'mod+shift+a'], label: 'Deselect all', run: () => select([]) },
+    { combos: ['c'], label: 'Crop with the mouse', run: toggleCrop },
     { combos: ['t'], label: 'Add title at playhead', run: addTitle },
     { combos: ['shift+t'], label: 'Add transition at the nearest cut', run: addTransition },
   ],
@@ -76,6 +77,7 @@ export function onKeyDown(e: KeyboardEvent) {
   const el = e.target as HTMLElement, key = keyName(e);
   if (S.menu && key === 'escape') return setUi({ menu: null });
   if (el.matches('input:not([type=range]):not([type=checkbox]):not([type=color]), textarea, select') || document.querySelector('dialog[open]')) return;
+  if (S.crop && (key === 'enter' || key === 'escape')) { e.preventDefault(); return setUi({ crop: null }); }
   if (S.tap) {
     if (key === 'space' || key === 'escape') { e.preventDefault(); if (key === 'escape') tapEnd(false); else if (!e.repeat) tapHit(); }
     return;

@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from 'react';
-import { beatTimes, carve, clamp, frameSize, isActive, keyNear, newClip, parseLyrics, projectEnd, removeKey, scheduleAudio, setKey, soundOf, span, splitClip, spreadWords, trimClip, uid, valueAt } from './engine.ts';
+import { beatTimes, carve, clamp, dragCrop, frameSize, isActive, keyNear, lyricBox, newClip, parseLyrics, projectEnd, recrop, removeKey, scheduleAudio, separateWords, setKey, soundOf, span, splitClip, spreadWords, trimClip, uid, valueAt } from './engine.ts';
+import { NO_EFFECTS, type Amounts } from './fx.ts';
 import { exportStill, exportVideo, type RenderSettings } from './exporter.ts';
 import { NO_PICTURE, openVideo } from './video.ts';
-import type { Animatable, Asset, Assets, AudioClip, Clip, Ease, ImageClip, Project, StoredAsset, TextClip, Track, TrackKind, VideoAsset } from './types.ts';
+import type { Animatable, Asset, Assets, AudioClip, Clip, Ease, ImageClip, Motion, Project, StoredAsset, TextClip, Track, TrackKind, VideoAsset, VisualClip, Word } from './types.ts';
 
 /* The project is one mutable, JSON-safe object. Change it, then call emit() (redraw) or commit() (redraw + undo step + autosave). */
 
@@ -23,11 +24,15 @@ interface State {
   allLyrics: boolean; allImages: boolean; autoPlace: boolean; retime: boolean; // retime: lyrics and images follow a change of song speed
   tap: TapState | null; menu: { x: number; y: number; items: (MenuItem | null)[] } | null;
   jobs: RenderJob[]; toast: string; busy: boolean;
+  crop: string | null; cropShape: number; // the clip being cropped by mouse, and the width / height to keep (0 is free)
+  words: number[] | null; pop: { x: number; y: number } | null; // words picked in the selected text, and where their popover is
+  gap: { track: string; from: number; to: number } | null; // empty stretch of a track picked in the timeline
 }
 export const S: State = {
   project: newProject(), assets: new Map(), sel: [], time: 0, playing: false, rate: 1, loop: false, muted: false,
   tool: 'select', snap: true, safe: false, page: 'edit', pps: 90, allLyrics: true, allImages: false, autoPlace: true, retime: true,
   tap: null, menu: null, jobs: [], toast: '', busy: false,
+  crop: null, cropShape: 0, words: null, pop: null, gap: null,
 };
 
 let version = 0;
@@ -37,7 +42,7 @@ const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f
 export const useStore = () => { useSyncExternalStore(subscribe, () => version); return S; };
 export const onTick = (f: () => void) => { ticks.add(f); return () => { ticks.delete(f); }; }; // playhead moved, no React render
 export const setTime = (t: number) => { S.time = Math.max(0, t); ticks.forEach(f => f()); };
-export const setUi = (patch: Partial<Pick<State, 'tool' | 'snap' | 'safe' | 'page' | 'loop' | 'menu' | 'allLyrics' | 'allImages' | 'autoPlace' | 'retime'>>) => { Object.assign(S, patch); emit(); };
+export const setUi = (patch: Partial<Pick<State, 'tool' | 'snap' | 'safe' | 'page' | 'loop' | 'menu' | 'allLyrics' | 'allImages' | 'autoPlace' | 'retime' | 'crop' | 'cropShape' | 'words' | 'pop' | 'gap'>>) => { Object.assign(S, patch); emit(); };
 
 let toastTimer = 0;
 export function toast(msg: string) {
@@ -74,7 +79,7 @@ export function commit() {
     hist = [...hist.slice(Math.max(0, at - 199), at + 1), json]; at = hist.length - 1;
     autosave(json);
   }
-  resyncAudio(); emit();
+  S.gap = null; resyncAudio(); emit();
 }
 const commitSoon = () => { clearTimeout(pending); pending = window.setTimeout(commit, 350); };
 export const flush = () => { if (pending) commit(); }; // close the current undo step before a new gesture starts
@@ -102,10 +107,12 @@ type Bag = Record<string, unknown>;
 export const read = (o: object, path: string) => path.split('.').reduce<unknown>((a, k) => (a as Bag)[k], o);
 const put = (o: object, path: string, v: unknown) => { const k = path.split('.'), last = k.pop()!; (k.reduce<unknown>((a, b) => (a as Bag)[b], o) as Bag)[last] = v; };
 
+// Picking some of the lyrics means just those, whatever the scope says.
+export const toAllLyrics = () => { const n = selected().filter(isLyric).length; return S.allLyrics && (n < 2 || n === lyricClips().length); };
 // Clips a style change applies to: the selection, widened to every lyric or image when that scope is on.
 export function targets<C extends Clip>(c: C, path = ''): C[] {
   if (path === 'speed' && c.type !== 'text') return twins(c) as Clip[] as C[]; // picture and sound keep one speed
-  const all: Clip[] = isLyric(c) && S.allLyrics ? lyricClips() : isPicture(c) && S.allImages ? imageClips() : editable().filter(o => o.type === c.type);
+  const all: Clip[] = isLyric(c) && toAllLyrics() ? lyricClips() : isPicture(c) && S.allImages ? imageClips() : editable().filter(o => o.type === c.type);
   return all as C[];
 }
 export const localTime = (c: Clip) => clamp(S.time - c.start, 0, c.dur);
@@ -114,7 +121,7 @@ export function edit(c: Clip, path: string, v: unknown) {
   const animated = !!c.keys[path as Animatable]?.length;
   for (const o of targets(c, path)) {
     if (animated) setKey(o, path as Animatable, localTime(c), v as number);
-    else put(o, path, v);
+    else put(o, path, structuredClone(v));
   }
   emit(); commitSoon();
 }
@@ -139,16 +146,28 @@ export function jumpKey(c: Clip, k: Animatable, dir: 1 | -1) {
 /* ---------- timeline edits ---------- */
 
 export function select(ids: string[]) {
-  S.sel = [...new Set(ids.flatMap(id => { const c = S.project.clips.find(c => c.id === id); return c ? [id, ...linked(c).map(o => o.id)] : []; }))]; emit();
+  S.sel = [...new Set(ids.flatMap(id => { const c = S.project.clips.find(c => c.id === id); return c ? [id, ...linked(c).map(o => o.id)] : []; }))]; S.crop = S.words = S.pop = S.gap = null; emit();
 }
 export const selectAll = () => select(S.project.clips.filter(c => !isLocked(c)).map(c => c.id));
 
 const drop = (gone: Clip[]) => { S.project.clips = S.project.clips.filter(c => !gone.includes(c)); };
+// Close up a track after clips or a gap are gone. Clips linked to a moved one come along, so sound stays with its picture.
+function closeUp(holes: { track: string; from: number; dur: number }[]) {
+  const by = (c: Clip) => holes.reduce((n, h) => n + (h.track === c.track && c.start >= h.from + h.dur - 1e-3 ? h.dur : 0), 0);
+  const moves = S.project.clips.map(c => [c, Math.max(...linked(c).map(by))] as const);
+  for (const [c, d] of moves) if (d && !isLocked(c)) c.start = Math.max(0, c.start - d);
+}
+// The empty stretch around a time on a track, if a clip follows it.
+export function gapAt(track: string, t: number) {
+  const on = S.project.clips.filter(c => c.track === track), to = Math.min(...on.filter(c => c.start > t).map(c => c.start)), from = Math.max(0, ...on.filter(c => c.start <= t).map(c => c.start + c.dur));
+  return to < Infinity && from <= t && to - from > 1e-3 && !S.project.tracks.find(k => k.id === track)?.locked ? { track, from, to } : null;
+}
 export function removeSelected(ripple = false) {
+  if (S.gap && !S.sel.length) { closeUp([{ track: S.gap.track, from: S.gap.from, dur: S.gap.to - S.gap.from }]); S.gap = null; return commit(); }
   const gone = editable().sort((a, b) => b.start - a.start);
   if (!gone.length) return;
   drop(gone);
-  if (ripple) for (const g of gone) for (const c of S.project.clips) if (c.track === g.track && c.start >= g.start + g.dur - 1e-3) c.start -= g.dur;
+  if (ripple) closeUp(gone.map(g => ({ track: g.track, from: g.start, dur: g.dur })));
   S.sel = []; commit();
 }
 export function splitAt(time: number, clips: Clip[]) {
@@ -197,7 +216,7 @@ export function duplicateSelected() {
   const made = copies(src).map(c => ({ ...c, start: c.start + shift }));
   S.project.clips.push(...made); S.sel = made.map(c => c.id); overwrite(made);
 }
-const OWN = ['id', 'type', 'start', 'dur', 'offset', 'speed', 'off', 'track', 'asset', 'words', 'lyric', 'crop', 'flip', 'keys', 'link', 'below', 'key'];
+const OWN = ['id', 'type', 'start', 'dur', 'offset', 'speed', 'off', 'track', 'asset', 'words', 'lyric', 'crop', 'flip', 'keys', 'link', 'below', 'key', 'mask'];
 const styleOf = (c?: Clip): object => (c ? structuredClone(Object.fromEntries(Object.entries(c).filter(([k]) => !OWN.includes(k)))) : {});
 export function pasteAttributes() {
   const from = clipboard[0], to = editable().filter(c => c.type === from?.type);
@@ -386,6 +405,37 @@ const onVideo = () => ({ color: '#ffffff', shadow: { color: '#000000', a: 0.6, b
 const textLook = () => (S.project.clips.some(isVideo) ? onVideo() : {});
 const imageSpot = () => (portrait() ? { x: 0.5, y: 0.29, size: 580 } : { x: 0.29, y: 0.5, size: 680 });
 
+export const pictureOf = (c: ImageClip) => { if (c.below) return { w: S.project.w, h: S.project.h }; const a = S.assets.get(c.asset); return a && a.type !== 'audio' ? a : null; };
+const WHOLE = { l: 0, t: 0, r: 0, b: 0 };
+export function setCrop(c: ImageClip, crop: ImageClip['crop']) { const a = pictureOf(c); if (a) editOne(() => recrop(c, a, S.project, crop, localTime(c))); }
+export function toggleCrop() {
+  const c = selected().find(c => c.type === 'image');
+  if (S.crop || !c) { if (!S.crop) toast('Select an image or video to crop first.'); return setUi({ crop: null }); }
+  if (isLocked(c)) return toast('This track is locked. Unlock it to edit its clips.');
+  pause(); if (!isActive(c, S.time)) seek(c.start);
+  setUi({ crop: c.id, cropShape: 0 });
+}
+export function setCropShape(c: ImageClip, shape: number) {
+  const a = pictureOf(c); S.cropShape = shape;
+  if (a && shape) setCrop(c, dragCrop(c.crop, '', 0, 0, shape * a.h / a.w)); else emit();
+}
+// Parts of the frame a picture can fill, as shares of it: left, top, width, height.
+export const PLACES: Record<string, [x: number, y: number, w: number, h: number]> = {
+  'Full frame': [0, 0, 1, 1], 'Top half': [0, 0, 1, 0.5], 'Bottom half': [0, 0.5, 1, 0.5], 'Left half': [0, 0, 0.5, 1], 'Right half': [0.5, 0, 0.5, 1], 'Middle third': [0, 1 / 3, 1, 1 / 3],
+  'Small, top left': [0.05, 0.15, 0.38, 0], 'Small, top right': [0.57, 0.15, 0.38, 0], 'Small, bottom left': [0.05, 0.64, 0.38, 0], 'Small, bottom right': [0.57, 0.64, 0.38, 0], // height 0: whole picture, clear of what Instagram covers
+};
+export function placeIn(c: ImageClip, name: string) {
+  const a = pictureOf(c), { w: W, h: H } = S.project, u = Math.min(W, H) / 1080, [x, y, w, h] = PLACES[name];
+  if (!a) return;
+  delete c.keys.size; delete c.keys.x; delete c.keys.y; c.rot = 0; delete c.keys.rot;
+  if (h) { const k = (w * W) / (h * H) / (a.w / a.h), cx = k < 1 ? (1 - k) * 50 : 0, cy = k > 1 ? (1 - 1 / k) * 50 : 0; Object.assign(c, { crop: { l: cx, r: cx, t: cy, b: cy }, x: x + w / 2, y: y + h / 2, size: Math.ceil(Math.max(w * W, h * H) / u) + 1 }); }
+  else {
+    const k = Math.min(w * W / a.w, 0.36 * H / a.h), pw = a.w * k / W, ph = a.h * k / H;
+    Object.assign(c, { crop: { ...WHOLE }, x: x < 0.5 ? x + pw / 2 : x + w - pw / 2, y: y < 0.5 ? y + ph / 2 : y - ph / 2, size: Math.round(Math.max(a.w, a.h) * k / u) });
+  }
+  commit();
+}
+
 export function applyLayout(kind: 'stack' | 'side') {
   const tall = portrait(), pos = kind === 'stack'
     ? { image: { x: 0.5, y: tall ? 0.29 : 0.36, size: tall ? 580 : 520 }, text: { x: 0.5, y: tall ? 0.505 : 0.82, wrap: 0.86, size: 190 } }
@@ -394,8 +444,8 @@ export function applyLayout(kind: 'stack' | 'side') {
   commit();
 }
 export function fitFrame(c: ImageClip, mode: 'fill' | 'fit') {
-  const a = c.below ? { type: 'below', w: S.project.w, h: S.project.h } as const : S.assets.get(c.asset);
-  if (!a || a.type === 'audio') return;
+  const a = pictureOf(c);
+  if (!a) return;
   delete c.keys.size; delete c.keys.x; delete c.keys.y;
   Object.assign(c, { x: 0.5, y: 0.5, size: frameSize(a, c.crop, S.project, mode) }); commit();
 }
@@ -416,15 +466,15 @@ export function addAdjustment() {
 }
 
 // Clips that touch the end of another one on their track, so a transition has something to leave.
-const cuts = () => { const pics = S.project.clips.filter((c): c is ImageClip => c.type === 'image' && !isLocked(c)); return pics.filter(c => pics.some(o => o !== c && o.track === c.track && Math.abs(o.start + o.dur - c.start) < 2e-3)); };
-export const hasCut = (c: ImageClip) => cuts().includes(c);
+const cuts = () => { const pics = S.project.clips.filter((c): c is TextClip | ImageClip => c.type !== 'audio' && !isLocked(c)); return pics.filter(c => pics.some(o => o !== c && o.track === c.track && Math.abs(o.start + o.dur - c.start) < 2e-3)); };
+export const hasCut = (c: TextClip | ImageClip) => cuts().includes(c);
 export function addTransition() {
   const all = cuts(), near = all.toSorted((a, b) => Math.abs(a.start - S.time) - Math.abs(b.start - S.time)), pick = all.filter(c => S.sel.includes(c.id)), to = pick.length ? pick : near.slice(0, 1);
-  if (!to.length) return toast('A transition goes where two images or videos touch on the same track.');
+  if (!to.length) return toast('A transition goes where two images, videos or lyrics touch on the same track.');
   to.forEach(c => { if (c.trans.type === 'none') c.trans.type = 'dissolve'; });
   select(to.map(c => c.id)); commit();
 }
-export function transitionEverywhere(from: ImageClip) {
+export function transitionEverywhere(from: TextClip | ImageClip) {
   const to = cuts().filter(c => c.track === from.track);
   to.forEach(c => (c.trans = { ...from.trans })); commit(); toast(`Used on ${to.length} ${to.length === 1 ? 'cut' : 'cuts'}.`);
 }
@@ -442,15 +492,40 @@ export function setRamp(c: ImageClip, points: [at: number, speed: number][] | nu
 
 /* ---------- text styles ---------- */
 
-const MINE = 'lyric-reel-styles';
-export const myStyles = (): Record<string, object> => { try { return JSON.parse(localStorage.getItem(MINE) ?? '{}'); } catch { return {}; } };
-const keepStyles = (all: Record<string, object>) => { try { localStorage.setItem(MINE, JSON.stringify(all)); } catch { toast('The style could not be saved. The browser has no room left.'); } emit(); };
-export const saveStyle = (c: TextClip, name: string) => { const { x, y, rot, ...look } = styleOf(c) as Partial<TextClip>; keepStyles({ ...myStyles(), [name]: look }); };
-export const deleteStyle = (name: string) => { const { [name]: _, ...rest } = myStyles(); keepStyles(rest); };
-export function applyStyle(c: TextClip, look: object) { // starts from the defaults, so nothing is left over from the last style
-  const { x, y, rot, wrap, opacity, blend, size, ...plain } = styleOf(newClip('text')) as Partial<TextClip>;
-  targets(c).forEach(o => Object.assign(o, structuredClone({ ...plain, ...look }))); commit();
+// Things saved under a name in this browser, for every project.
+function shelf<T>(key: string) {
+  const all = (): Record<string, T> => { try { return JSON.parse(localStorage.getItem(key) ?? '{}'); } catch { return {}; } };
+  const put = (next: Record<string, T>) => { try { localStorage.setItem(key, JSON.stringify(next)); } catch { toast('This could not be saved. The browser has no room left.'); } emit(); };
+  return { all, save: (name: string, v: T) => put({ ...all(), [name]: v }), drop: (name: string) => { const { [name]: _, ...rest } = all(); put(rest); } };
 }
+const styles = shelf<object>('lyric-reel-styles');
+export const motions = shelf<Motion>('lyric-reel-motions');
+export const myStyles = styles.all, deleteStyle = styles.drop;
+export const saveStyle = (c: TextClip, name: string) => { const { x, y, rot, trans, ...look } = styleOf(c) as Partial<TextClip>; styles.save(name, look); };
+export function applyStyle(c: TextClip, look: object) { // starts from the defaults, so nothing is left over from the last style
+  const { x, y, rot, wrap, opacity, blend, size, trans, ...plain } = styleOf(newClip('text')) as Partial<TextClip>;
+  targets(c).forEach(o => Object.assign(o, newClip('text', structuredClone({ ...o, ...plain, ...look })))); commit();
+}
+export function setEffects(c: TextClip | ImageClip, set: Partial<Amounts>, fxMove: VisualClip['fxMove'] = 'steady') { targets(c).forEach(o => Object.assign(o, { effects: { ...NO_EFFECTS, ...set }, fxMove })); commit(); }
+
+/* ---------- text animation ---------- */
+
+// Everything about how a text moves, given to every other text in the project.
+export function copyMotion(from: TextClip) {
+  const { reveal, unit, leave, flow, in: into, out, loop, mblur, trans } = from, to = S.project.clips.filter((c): c is TextClip => c.type === 'text' && c !== from && !isLocked(c));
+  to.forEach(c => Object.assign(c, structuredClone({ reveal, unit, leave, flow, in: into, out, loop, mblur, trans }))); commit(); toast(`Animation copied to ${to.length} other ${to.length === 1 ? 'text' : 'texts'}.`);
+}
+export function previewClip(c: Clip) { const back = stopAt?.[1] ?? S.time; setTime(Math.max(0, c.start - 0.3)); stopAt = [Math.min(c.start + c.dur + 0.3, projectEnd(S.project) - 0.05), back]; void play(1, true); }
+
+export const pickedWords = () => { const c = selected().find((c): c is TextClip => c.type === 'text'); return c && S.words ? { c, words: S.words.filter(i => c.words[i]) } : null; };
+export function editWords(fn: (w: Word, c: TextClip) => void) { const p = pickedWords(); if (p && !isLocked(p.c)) editOne(() => p.words.forEach(i => fn(p.c.words[i], p.c))); }
+export function separatePicked() {
+  const p = pickedWords(), { w, h } = S.project;
+  if (!p?.words.length || isLocked(p.c)) return;
+  const ctx = new OffscreenCanvas(w, h).getContext('2d')!;
+  separateWords(ctx, p.c, p.words, p.c.lyric ? lyricBox(ctx, S.project.clips).w : p.c.wrap * w); S.pop = null; commit();
+}
+export function joinWords(c: TextClip) { c.words.forEach(w => { delete w.br; delete w.size; }); S.pop = null; commit(); }
 
 export function importLyrics(text: string, name = 'lyrics') {
   const p = S.project, heard = p.clips.filter(c => c.type === 'audio'), songs = heard.filter(c => !c.link);
@@ -529,7 +604,8 @@ async function addAsset(file: File, type: Asset['type']) {
   return a;
 }
 
-export async function importFiles(list: Iterable<File>, place = S.autoPlace) {
+// overlay: put them on a layer above the picture at the playhead.
+export async function importFiles(list: Iterable<File>, place = S.autoPlace, overlay = false) {
   const files = [...list], of = (k: FileKind) => files.filter(f => kindOf(f) === k), failed = files.filter(f => !kindOf(f)).map(f => f.name);
   const load = async (f: File, type: Asset['type']): Promise<Asset | null> => {
     try { return await addAsset(f, type); } catch (e) {
@@ -546,22 +622,23 @@ export async function importFiles(list: Iterable<File>, place = S.autoPlace) {
     }
     for (const f of of('video')) { // one after another, following any videos already there
       const a = await load(f, 'video');
-      if (a && place) insertAsset(a.id, a.type === 'video' ? Math.max(0, ...S.project.clips.filter(isVideo).map(c => c.start + c.dur)) : 0);
+      if (a && overlay) addOverlay(a.id);
+      else if (a && place) insertAsset(a.id, a.type === 'video' ? Math.max(0, ...S.project.clips.filter(isVideo).map(c => c.start + c.dur)) : 0);
       if (a?.type === 'video' && a.lostSound) toast(`The picture of ${f.name} was imported, but this browser cannot read its sound.`);
     }
     for (const f of of('lyrics')) importLyrics(await f.text(), f.name);
     const pics = (await Promise.all(of('image').map(f => load(f, 'image')))).filter(a => a !== null);
-    if (pics.length && place) placeImages(pics);
+    if (overlay) pics.forEach(a => addOverlay(a.id)); else if (pics.length && place) placeImages(pics);
     commit();
   } finally { S.busy = false; emit(); }
   if (failed.length) toast(`Could not read ${failed.join(', ')}. The format is not supported by this browser.`);
 }
 
 // A video's picture fills the frame and its sound goes on an audio track, linked to it.
-function insertVideo(a: VideoAsset, start: number, track?: Track, soundOnly = track?.kind === 'audio') {
+function insertVideo(a: VideoAsset, start: number, track?: Track, soundOnly = track?.kind === 'audio', look: Partial<ImageClip> = {}) {
   if (soundOnly && !a.buffer) return toast(`${a.name} has no sound.`);
   const made: Clip[] = [], base = { asset: a.id, start, dur: a.dur, ...(a.buffer && !soundOnly && { link: uid() }) };
-  if (!soundOnly) made.push(newClip('image', { ...base, in: { type: 'none', dur: 0.15 }, size: frameSize(a, { l: 0, t: 0, r: 0, b: 0 }, S.project, 'fill'), track: track?.id ?? trackFor('video', start, a.dur) }));
+  if (!soundOnly) made.push(newClip('image', { ...base, in: { type: 'none', dur: 0.15 }, size: frameSize(a, { l: 0, t: 0, r: 0, b: 0 }, S.project, 'fill'), track: track?.id ?? trackFor('video', start, a.dur), ...look }));
   if (a.buffer) made.push(newClip('audio', { ...base, track: soundOnly && track ? track.id : trackFor(soundOnly ? 'audio' : 'sound', start, a.dur) }));
   if (!soundOnly && !S.project.clips.some(isVideo)) { // the first video: recolour text nobody has styled yet
     const ink = newClip('text').color;
@@ -578,6 +655,20 @@ export function insertAsset(id: string, start: number, trackId?: string, soundOn
   const c = a.type === 'audio' ? newClip('audio', { asset: id, start, dur: a.dur }) : newClip('image', { ...imageSpot(), ...styleOf(imageClips().at(-1)), asset: id, start, dur: 2 });
   c.track = t?.id ?? trackFor(c.type, start, c.dur);
   S.project.clips.push(c); S.sel = [c.id]; overwrite([c]);
+}
+// A smaller picture or video over whatever is on screen at the playhead, under the lyrics.
+export function addOverlay(id: string, at = { x: 0.5, y: 0.3 }) {
+  const a = S.assets.get(id), { tracks, clips } = S.project;
+  if (!a) return;
+  if (a.type === 'audio') return insertAsset(id, S.time);
+  const start = S.time, dur = a.type === 'video' ? a.dur : 3, on = (t: Track) => clips.filter(c => c.track === t.id), meets = (c: Clip) => c.start < start + dur - 1e-3 && c.start + c.dur > start + 1e-3;
+  const top = tracks.findIndex(t => on(t).some(c => c.type === 'image' && !c.below && meets(c))), at0 = top < 0 ? tracks.findLastIndex(t => t.kind === 'visual') + 1 : top;
+  let t = tracks.slice(0, at0).findLast(t => t.kind === 'visual' && !t.locked && t.name !== 'Lyrics' && !on(t).some(c => meets(c) || c.type === 'text' || c.type === 'image' && c.below));
+  if (!t) { t = newTrack('Overlay', 'visual'); tracks.splice(at0, 0, t); }
+  const look: Partial<ImageClip> = { ...at, size: Math.round(frameSize(a, WHOLE, S.project, 'fit') * 0.55) };
+  if (a.type === 'video') return insertVideo(a, start, t, false, look);
+  const c = newClip('image', { ...look, asset: id, start, dur, track: t.id });
+  clips.push(c); S.sel = [c.id]; commit();
 }
 export function removeAsset(id: string) {
   S.project.media = S.project.media.filter(m => m !== id);
@@ -619,7 +710,11 @@ export async function saveCopy() {
   download(new Blob([head, '\n', ...files.map(a => a.blob)]), `${fileName()}.reel`);
 }
 // Fill in settings that did not exist when a project was saved.
-const upgrade = (p: Project): Project => ({ ...newProject(), ...p, tracks: p.tracks.map(t => ({ ...newTrack(t.name, t.kind), ...t })), clips: p.clips.map(c => newClip(c.type, c)) });
+const upgrade = (p: Project): Project => ({ ...newProject(), ...p, tracks: p.tracks.map(t => ({ ...newTrack(t.name, t.kind), ...t })), clips: p.clips.map(c => {
+  const next = newClip(c.type, c), cut = p.clips.some(o => o.type === 'text' && o.track === c.track && o.in.type === 'none' && Math.abs(o.start - c.start - c.dur) < 1e-3); // cut in two: the words stay on screen
+  if (next.type === 'text' && c.type === 'text' && !c.leave && c.out.type === 'none' && !cut) next.out = newClip('text').out; // text used to vanish at its end
+  return next;
+}) });
 async function openProject(file: File) {
   try {
     const cut = new Uint8Array(await file.slice(0, 2 ** 25).arrayBuffer()).indexOf(10); // no line break: a copy from before video, media inside the JSON
@@ -689,7 +784,9 @@ function startClock(from: number) {
 function resyncAudio() { if (S.playing && S.rate === 1 && audioKey !== audioState()) startClock(Math.max(0, now())); }
 const playSpan = (): [number, number] => (S.loop && S.project.range && !S.tap ? S.project.range : [0, projectEnd(S.project)]);
 
-export async function play(rate = 1) {
+let stopAt: [end: number, back: number] | null = null; // playing only one clip: where to stop, and where to return to
+export async function play(rate = 1, once = false) {
+  if (!once) stopAt = null;
   const [a, b] = playSpan();
   if (b <= a) return toast('Add a song, images or a title first.');
   if (!ac) { ac = new AudioContext(); master = ac.createGain(); master.connect(ac.destination); }
@@ -703,6 +800,7 @@ export async function play(rate = 1) {
   const frame = () => {
     if (!S.playing) return;
     const t = now(), end = playSpan()[1];
+    if (stopAt && t >= stopAt[0]) { const [, back] = stopAt; pause(); return seek(back); }
     if (S.rate > 0 && t >= end) {
       if (S.tap) return tapEnd();
       if (S.loop) { setTime(playSpan()[0]); startClock(S.time); } else { setTime(end); return pause(); }
@@ -714,7 +812,7 @@ export async function play(rate = 1) {
 }
 export function pause() {
   if (!S.playing) return;
-  S.playing = false; S.rate = 1; cancelAnimationFrame(raf); stopAudio();
+  stopAt = null; S.playing = false; S.rate = 1; cancelAnimationFrame(raf); stopAudio();
   setTime(toFrame(S.time)); emit();
 }
 export const togglePlay = () => (S.playing ? pause() : void play());

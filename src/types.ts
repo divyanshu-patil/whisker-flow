@@ -1,16 +1,30 @@
 import type { CanvasSink } from 'mediabunny';
 
-export type AnimName = 'none' | 'blur' | 'fade' | 'pop' | 'zoom' | 'rise' | 'whipL' | 'whipR' | 'drop' | 'bounce' | 'spin';
-export type LoopName = 'none' | 'float' | 'pulse' | 'wiggle' | 'sway' | 'jitter' | 'shake' | 'spin' | 'beat';
-export type TransName = 'none' | 'dissolve' | 'flash' | 'black' | 'push' | 'pushUp' | 'zoom' | 'spin' | 'blur';
-export type Ease = 'smooth' | 'linear' | 'in' | 'out' | 'back' | 'hold';
+export type AnimName = 'none' | 'blur' | 'fade' | 'pop' | 'zoom' | 'rise' | 'whipL' | 'whipR' | 'drop' | 'bounce' | 'spin'
+  | 'maskUp' | 'maskDown' | 'wipe' | 'flip' | 'turn' | 'stretch' | 'elastic' | 'swing' | 'skew' | 'slam' | 'grow' | 'flicker' | 'glitch' | 'puff' | 'own'; // own: made by hand, see Motion
+export type LoopName = 'none' | 'float' | 'pulse' | 'wiggle' | 'sway' | 'jitter' | 'shake' | 'spin' | 'beat' | 'wave' | 'drift' | 'heartbeat' | 'flicker';
+export type TransName = 'none' | 'dissolve' | 'flash' | 'black' | 'push' | 'pushUp' | 'zoom' | 'spin' | 'blur'
+  | 'pushRight' | 'pushDown' | 'wipe' | 'iris' | 'rush' | 'glitch' | 'pixels' | 'swirl' | 'ripple' | 'leak' | 'shake';
+export type Ease = 'smooth' | 'linear' | 'in' | 'out' | 'back' | 'elastic' | 'bounce' | 'hold';
+export type EffectName = 'glow' | 'rays' | 'leak' | 'bokeh' | 'sparkle' | 'strobe' | 'blur' | 'zoomblur' | 'shake' | 'split' | 'sharpen' | 'vignette' | 'vhs' | 'glitch' | 'scan' | 'film' | 'grain'
+  | 'wave' | 'ripple' | 'swirl' | 'bulge' | 'mirror' | 'tiles' | 'kaleido' | 'pixels' | 'warm' | 'duotone' | 'poster' | 'thermal' | 'invert' | 'neon' | 'sketch' | 'dots' | 'snow' | 'rain';
+export type MaskName = 'none' | 'circle' | 'box' | 'heart' | 'star' | 'strip' | 'half';
 export type Reveal = 'word' | 'letter' | 'single' | 'karaoke' | 'all';
-export type Pose = Partial<Record<'x' | 'y' | 's' | 'r' | 'a' | 'b', number>>; // offset, scale, rotation, alpha, blur
+// x, y: offset. h: offset in heights of the thing itself. s, sx, sy: scale. r: rotation. a: alpha. b: blur.
+// wipe: how much of it shows, from its left. sweep, iris: the same for the whole frame, from the left or as a circle.
+export interface Pose extends Partial<Record<'x' | 'y' | 'h' | 's' | 'sx' | 'sy' | 'r' | 'skew' | 'a' | 'b' | 'wipe' | 'sweep' | 'iris', number>> {
+  cut?: boolean; // only show it inside the place where it comes to rest
+  fx?: Partial<Record<EffectName, number>>;
+}
+// An animation in or out. amount: strength, 1 is as designed. ease: curve it runs along. gap: seconds between one letter and the next.
+export interface Motion { type: AnimName; dur: number; amount?: number; ease?: Ease; gap?: number; own?: OwnPose }
+export type OwnPose = Record<'x' | 'y' | 'h' | 's' | 'sx' | 'sy' | 'r' | 'skew' | 'a' | 'b', number> & { cut: boolean }; // where a hand-made animation starts from
 
-export interface Word { w: string; t: number; br?: boolean; color?: string; size?: number } // t: seconds after the clip starts; br: line break follows; size: 1 is normal
+export interface Word { w: string; t: number; br?: boolean; color?: string; size?: number; in?: Motion; out?: Motion } // t: seconds after the clip starts; br: line break follows; size: 1 is normal; in, out: its own animation instead of the clip's
 export interface Keyframe { t: number; v: number; e?: Ease } // e: curve from here to the next one, smooth if missing
 export type Animatable = 'x' | 'y' | 'size' | 'rot' | 'opacity' | 'volume' | 'speed';
-export type Blend = 'source-over' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'darken' | 'lighten' | 'color-dodge' | 'difference';
+export type Blend = 'source-over' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'darken' | 'lighten' | 'color-dodge' | 'difference'
+  | 'lighter' | 'hard-light' | 'color-burn' | 'exclusion' | 'hue' | 'saturation' | 'color' | 'luminosity';
 
 interface BaseClip { id: string; track: string; start: number; dur: number; off: boolean;
   offset: number; speed: number; // where in the source the clip starts, and how fast it runs (audio, video and GIFs)
@@ -19,7 +33,10 @@ interface BaseClip { id: string; track: string; start: number; dur: number; off:
 }
 export interface VisualClip extends BaseClip {
   x: number; y: number; size: number; rot: number; opacity: number; blend: Blend;
-  in: { type: AnimName; dur: number }; out: { type: AnimName; dur: number };
+  in: Motion; out: Motion;
+  trans: { type: TransName; dur: number }; // how it takes over from the clip before it on the track
+  effects: Record<EffectName, number>; fxMove: 'steady' | 'beat' | 'up' | 'down'; // up, down: effects grow or fade over the clip
+  tone: { dark: string; light: string }; // for the two-colour effect
   loop: { type: LoopName; amount: number; speed: number };
   mblur: number;
   shadow: { color: string; a: number; blur: number; x: number; y: number };
@@ -28,9 +45,8 @@ export interface VisualClip extends BaseClip {
 export interface ImageClip extends VisualClip {
   type: 'image'; asset: string; // a picture or a video
   below?: boolean; // adjustment clip: its picture is everything on the layers under it
-  trans: { type: TransName; dur: number }; // how it takes over from the clip before it on the track
   backdrop: boolean; // fill the frame behind it with a blurred copy
-  effects: { blur: number; glow: number; split: number; grain: number; vignette: number; warm: number };
+  mask: { type: MaskName; size: number; x: number; y: number; turn: number; soft: number; flip: boolean };
   key: { on: boolean; color: string; range: number; soft: number }; // green screen
   flip: boolean; radius: number;
   crop: { l: number; t: number; r: number; b: number };
@@ -40,9 +56,10 @@ export interface TextClip extends VisualClip {
   type: 'text'; lyric: boolean; words: Word[];
   font: string; weight: number; italic: boolean; color: string; accent: string;
   gradient: boolean; color2: string; caps: 'none' | 'upper' | 'lower';
-  box: { a: number; color: string; pad: number; radius: number };
+  box: { a: number; color: string; pad: number; radius: number; same: boolean }; // same: as large as the largest lyric needs
   align: 'left' | 'center' | 'right'; spacing: number; leading: number; wrap: number;
-  reveal: Reveal; unit: { type: AnimName; dur: number }; flow: boolean;
+  reveal: Reveal; unit: Motion; leave: Motion; flow: boolean; // unit, leave: each word or letter coming in and going out
+  curve: number; // bends the line: 100 is half a circle
 }
 export interface AudioClip extends BaseClip { type: 'audio'; asset: string; volume: number; pan: number; fadeIn: number; fadeOut: number; low: number; mid: number; high: number; reverb: number }
 export type Clip = ImageClip | TextClip | AudioClip;
