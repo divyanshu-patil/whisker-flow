@@ -280,11 +280,13 @@ const Effects = ({ c }: { c: TextClip | ImageClip }) => {
   );
 };
 
+const STICKER: [string, number | string][] = [['border.w', 18], ['border.color', '#ffffff'], ['radius', 0], ['shadow.a', 0.4], ['shadow.color', '#000000'], ['shadow.blur', 16], ['shadow.x', 0], ['shadow.y', 5]];
 const LookPanel = ({ c }: { c: ImageClip }) => {
   const b = binder(c), file = useRef<HTMLInputElement>(null);
   return (
     <>
       <Section title="Border" reset={b.reset('border', 'radius')}>
+        <button className="big" title="A white border and a soft drop shadow around the shape of the picture. Remove the background first." onClick={() => { for (const [k, v] of STICKER) edit(c, k, v); }}>Sticker border and shadow</button>
         <Num label="Width" min={0} max={80} {...b.num('border.w')} />
         <Color label="Colour" {...b.str('border.color')} />
         <Num label="Corner radius" min={0} max={50} {...b.num('radius')} />
