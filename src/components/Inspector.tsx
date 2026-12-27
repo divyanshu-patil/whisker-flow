@@ -366,7 +366,7 @@ const AnimationPanel = ({ c }: { c: TextClip | ImageClip }) => {
 };
 
 const TransformPanel = ({ c, p }: { c: TextClip | ImageClip; p: Project }) => {
-  const S = useStore(), b = binder(c), same = (v: number) => v;
+  const b = binder(c), same = (v: number) => v;
   const anim = (k: Animatable, to = same, from = same) => ({ ...b.num(k, to, from), value: to(valueAt(c, k, localTime(c))), keys: { clip: c, param: k } });
   const crop = (label: string, side: keyof ImageClip['crop'], opposite: keyof ImageClip['crop']) => c.type === 'image'
     && <Num label={label} min={0} max={95} unit="%" value={c.crop[side]} def={0} set={v => setCrop(c, { ...c.crop, [side]: Math.min(v, 95 - c.crop[opposite]) })} />;
@@ -378,7 +378,6 @@ const TransformPanel = ({ c, p }: { c: TextClip | ImageClip; p: Project }) => {
         <Num label="Position Y" min={-p.h} max={p.h} {...anim('y', v => (0.5 - v) * p.h, v => 0.5 - v / p.h)} />
         <Num label="Rotation" min={-360} max={360} unit="°" {...anim('rot')} />
         {c.type === 'text' && <ShapeFields c={c} q={c} em={c.size} set={(k, v) => edit(c, k, v)} pivot={to => setPivot(c, to)} />}
-        {c.type === 'text' && <Check label="Drag pivot" value={S.pivot} set={v => setUi({ pivot: v })} />}
         {c.type === 'image' && <div className="f"><span>Frame</span><div className="row wide"><button onClick={() => fitFrame(c, 'fill')} title="Cover the whole frame, cutting off what does not fit">Fill</button><button onClick={() => fitFrame(c, 'fit')} title="Show the whole picture">Fit</button></div></div>}
         {c.type === 'image' && !c.below && <Choice label="Place" value="" options={[['', 'Choose a place'], ...Object.keys(PLACES).map((k): [string, string] => [k, k])]} set={k => { if (k) placeIn(c, k); }} />}
         {c.type === 'image' && <div className="f"><span>Crop</span><div className="row wide"><button onClick={toggleCrop}>Crop with the mouse</button></div></div>}

@@ -435,7 +435,7 @@ function onCanvas(c: TextClip | ImageClip, t: number, W: number, H: number): Lin
   const q = c.type === 'text' ? c : NO_SHAPE, em = c.size * Math.min(W, H) / 1080, l = linear(valueAt(c, 'rot', t), q, valueAt(c, 'size', t) / c.size), X = valueAt(c, 'x', t) * W, Y = valueAt(c, 'y', t) * H;
   return (x, y) => { const [a, b] = l(x - q.px * em, y - q.py * em); return [X + a, Y + b]; };
 }
-const reshaped = (w: Word) => !!(w.x || w.y || w.r || w.skew || (w.sx ?? 1) !== 1 || (w.sy ?? 1) !== 1);
+const reshaped = (w: Word) => !!(w.x || w.y || w.r || w.skew || w.px || w.py || (w.sx ?? 1) !== 1 || (w.sy ?? 1) !== 1);
 
 // The visible pieces of a text clip at local time t.
 interface Unit { i: number; s: string; x: number; y: number; w: number; r: number; k: number; color: string; an: ReturnType<typeof mix>; cx: number; cy: number } // k: size of this word. cx, cy: its middle
@@ -818,7 +818,8 @@ export function wordBoxes(ctx: Ctx, c: TextClip, time: number) {
     let x = (o.l + o.r) / 2, y = (o.t + o.b) / 2;
     if (reshaped(q)) { const [a, b] = linear(q.r ?? 0, q)(x - o.cx - (q.px ?? 0) * em, y - o.cy - (q.py ?? 0) * em); x = o.cx + (q.x ?? 0) * u + a; y = o.cy + (q.y ?? 0) * u + b; }
     [x, y] = out(x, y);
-    return { i, x, y, w: full.w * s * Math.abs((q.sx ?? 1) * c.sx), h: full.h * s * Math.abs((q.sy ?? 1) * c.sy), r: rot + (q.r ?? 0), skew: 0, full };
+    return { i, x, y, pin: out(o.cx + (q.x ?? 0) * u, o.cy + (q.y ?? 0) * u), // pin: its pivot
+      w: full.w * s * Math.abs((q.sx ?? 1) * c.sx), h: full.h * s * Math.abs((q.sy ?? 1) * c.sy), r: rot + (q.r ?? 0), skew: 0, full };
   });
 }
 // Cut a text so the picked words become a text of their own, each part starting when its first word is sung.
