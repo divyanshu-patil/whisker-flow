@@ -20,7 +20,10 @@ export interface Pose extends Partial<Record<'x' | 'y' | 'h' | 's' | 'sx' | 'sy'
 export interface Motion { type: AnimName; dur: number; amount?: number; ease?: Ease; gap?: number; own?: OwnPose }
 export type OwnPose = Record<'x' | 'y' | 'h' | 's' | 'sx' | 'sy' | 'r' | 'skew' | 'a' | 'b', number> & { cut: boolean }; // where a hand-made animation starts from
 
-export interface Word { w: string; t: number; br?: boolean; color?: string; size?: number; in?: Motion; out?: Motion } // t: seconds after the clip starts; br: line break follows; size: 1 is normal; in, out: its own animation instead of the clip's
+// sx, sy: width and height. skew: lean in degrees. px, py: the pivot it scales and turns around, from its middle, in font sizes.
+export interface Shape { sx: number; sy: number; skew: number; px: number; py: number }
+// x, y, r: moved and turned from its place in the line
+export interface Word extends Partial<Shape> { w: string; t: number; br?: boolean; color?: string; size?: number; in?: Motion; out?: Motion; x?: number; y?: number; r?: number } // t: seconds after the clip starts; br: line break follows; size: 1 is normal; in, out: its own animation instead of the clip's
 export interface Keyframe { t: number; v: number; e?: Ease } // e: curve from here to the next one, smooth if missing
 export type Animatable = 'x' | 'y' | 'size' | 'rot' | 'opacity' | 'volume' | 'speed';
 export type Blend = 'source-over' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'darken' | 'lighten' | 'color-dodge' | 'difference'
@@ -53,7 +56,7 @@ export interface ImageClip extends VisualClip {
   crop: { l: number; t: number; r: number; b: number };
   fx: { brightness: number; contrast: number; saturate: number; hue: number; grayscale: number; sepia: number };
 }
-export interface TextClip extends VisualClip {
+export interface TextClip extends VisualClip, Shape { // its x and y say where the pivot is
   type: 'text'; lyric: boolean; words: Word[];
   font: string; weight: number; italic: boolean; color: string; accent: string;
   gradient: boolean; color2: string; caps: 'none' | 'upper' | 'lower';

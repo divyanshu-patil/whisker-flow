@@ -3,8 +3,8 @@ import { ANIMS, BLENDS, clipText, EASES, LOOPS, MASKS, newClip, REVEALS, setClip
 import { EFFECT_NAMES, EFFECTS } from '../fx.ts';
 import { nearestWeight, weightsOf } from '../fonts.ts';
 import { EFFECT_SETS, RAMPS, TEXT_STYLES } from '../styles.ts';
-import { applyLayout, applyStyle, copyMotion, deleteStyle, edit, editOne, editWords, fitFrame, hasCut, isLocked, isPicture, isVideo, keysHere, linked, localTime, lyricClips, markBeats, mediaDur, motions, myStyles, normalize, onTick, pickedWords, PLACES, placeIn, previewClip, read, replaceImage, saveStyle, select, selected, separatePicked, setCrop, setEase, setEffects, setRamp, setSpeed, setTiming, setUi, toAllLyrics, toggleCrop, transitionEverywhere, twins, useStore } from '../store.ts';
-import type { Animatable, AudioClip, Ease, EffectName, ImageClip, Motion, Project, TextClip, VisualClip } from '../types.ts';
+import { applyLayout, applyStyle, copyMotion, deleteStyle, edit, editOne, editWords, fitFrame, hasCut, isLocked, isPicture, isVideo, keysHere, linked, localTime, lyricClips, markBeats, mediaDur, motions, myStyles, normalize, onTick, pickedWords, pivotTo, PLACES, placeIn, previewClip, read, replaceImage, saveStyle, select, selected, separatePicked, setCrop, setEase, setEffects, setPivot, setWordPivot, setRamp, setSpeed, setTiming, setUi, toAllLyrics, toggleCrop, transitionEverywhere, twins, useStore } from '../store.ts';
+import type { Animatable, AudioClip, Ease, EffectName, ImageClip, Motion, Project, Shape, TextClip, VisualClip } from '../types.ts';
 import { Check, Choice, Color, Num, Section, TimeField } from './controls.tsx';
 import FontPicker from './FontPicker.tsx';
 
@@ -137,7 +137,20 @@ const MotionFields = ({ label, m, set, gap, small }: { label: string; m: Motion;
 };
 const motionOf = (c: TextClip | ImageClip, path: string) => ({ m: read(c, path) as Motion, set: (k: string, v: unknown) => edit(c, k ? `${path}.${k}` : path, v) });
 
+const PIVOTS: [string, string][] = [['', 'Choose a place'], ['0,0', 'Middle'], ['-0.5,0', 'Left'], ['0.5,0', 'Right'], ['0,-0.5', 'Top'], ['0,0.5', 'Bottom'], ['-0.5,-0.5', 'Top left'], ['0.5,-0.5', 'Top right'], ['-0.5,0.5', 'Bottom left'], ['0.5,0.5', 'Bottom right']];
+// Width, height, lean and pivot, for a whole text or its picked words. em: pixels in one font size
+const ShapeFields = ({ c, q, em, set, pivot }: { c: TextClip; q: Partial<Shape>; em: number; set: (k: 'sx' | 'sy' | 'skew', v: number) => void; pivot: (to: { px?: number; py?: number }) => void }) => (
+  <>
+    <Num label="Width" min={-400} max={400} unit="%" def={100} value={(q.sx ?? 1) * 100} set={v => set('sx', v / 100)} />
+    <Num label="Height" min={-400} max={400} unit="%" def={100} value={(q.sy ?? 1) * 100} set={v => set('sy', v / 100)} />
+    <Num label="Lean" min={-70} max={70} unit="°" def={0} value={-(q.skew ?? 0)} set={v => set('skew', -v)} />
+    <Choice label="Pivot" value="" options={PIVOTS} set={k => { if (k) pivotTo(c, ...(k.split(',').map(Number) as [number, number])); }} />
+    <Num label="Pivot X" min={-1500} max={1500} def={0} value={(q.px ?? 0) * em} set={v => pivot({ px: v / em })} />
+    <Num label="Pivot Y" min={-1500} max={1500} def={0} value={-(q.py ?? 0) * em} set={v => pivot({ py: -v / em })} />
+  </>
+);
 // Settings for the picked words only.
+const WORD_SHAPE = ['x', 'y', 'r', 'sx', 'sy', 'skew', 'px', 'py'] as const;
 const WordPanel = ({ c, words }: { c: TextClip; words: number[] }) => {
   const w = c.words[words[0]], on = (side: 'in' | 'out') => {
     const base = side === 'in' ? c.unit : c.leave;
@@ -157,9 +170,15 @@ const WordPanel = ({ c, words }: { c: TextClip; words: number[] }) => {
         <Num label="Size" min={20} max={600} unit="%" def={100} value={(w.size ?? 1) * 100} set={v => editWords(o => (o.size = v / 100))} />
         <button onClick={separatePicked} title="Turn these words into a lyric of their own, sized to fill the lyric box">Make separate</button>
       </Section>
+      <Section title="Transform" reset={() => editWords(o => { for (const k of WORD_SHAPE) delete o[k]; })}>
+        <Num label="Position X" min={-1500} max={1500} def={0} value={w.x ?? 0} set={v => editWords(o => (o.x = v))} />
+        <Num label="Position Y" min={-1500} max={1500} def={0} value={-(w.y ?? 0)} set={v => editWords(o => (o.y = -v))} />
+        <Num label="Rotation" min={-360} max={360} unit="°" def={0} value={w.r ?? 0} set={v => editWords(o => (o.r = v))} />
+        <ShapeFields c={c} q={w} em={c.size * (w.size ?? 1)} set={(k, v) => editWords(o => (o[k] = v))} pivot={to => setWordPivot(() => to)} />
+      </Section>
       <Section title="These words in"><MotionFields label="Animation" small gap={c.reveal === 'letter'} {...on('in')} /></Section>
       <Section title="These words out"><MotionFields label="Animation" small gap {...on('out')} /></Section>
-      <div className="pad row wrap"><button onClick={() => previewClip(c)}>Play this line</button><button onClick={() => editWords(o => { delete o.in; delete o.out; delete o.color; delete o.size; })}>Clear word settings</button></div>
+      <div className="pad row wrap"><button onClick={() => previewClip(c)}>Play this line</button><button onClick={() => editWords(o => { delete o.in; delete o.out; delete o.color; delete o.size; for (const k of WORD_SHAPE) delete o[k]; })}>Clear word settings</button></div>
     </>
   );
 };
@@ -347,17 +366,19 @@ const AnimationPanel = ({ c }: { c: TextClip | ImageClip }) => {
 };
 
 const TransformPanel = ({ c, p }: { c: TextClip | ImageClip; p: Project }) => {
-  const b = binder(c), same = (v: number) => v;
+  const S = useStore(), b = binder(c), same = (v: number) => v;
   const anim = (k: Animatable, to = same, from = same) => ({ ...b.num(k, to, from), value: to(valueAt(c, k, localTime(c))), keys: { clip: c, param: k } });
   const crop = (label: string, side: keyof ImageClip['crop'], opposite: keyof ImageClip['crop']) => c.type === 'image'
     && <Num label={label} min={0} max={95} unit="%" value={c.crop[side]} def={0} set={v => setCrop(c, { ...c.crop, [side]: Math.min(v, 95 - c.crop[opposite]) })} />;
   return (
     <>
-      <Section title="Transform" reset={() => { for (const k of ['x', 'y', 'size', 'rot'] as const) { editOne(() => { delete c.keys[k]; }); edit(c, k, DEFAULTS[c.type][k]); } if (c.type === 'image' && !isPicture(c)) fitFrame(c, 'fill'); }}>
+      <Section title="Transform" reset={() => { for (const k of ['x', 'y', 'size', 'rot'] as const) { editOne(() => { delete c.keys[k]; }); edit(c, k, DEFAULTS[c.type][k]); } if (c.type === 'text') for (const k of ['sx', 'sy', 'skew', 'px', 'py'] as const) edit(c, k, DEFAULTS.text[k]); if (c.type === 'image' && !isPicture(c)) fitFrame(c, 'fill'); }}>
         <Num label={c.type === 'text' ? 'Size' : 'Zoom'} min={20} max={c.type === 'text' ? 600 : isPicture(c) ? 2500 : 6000} {...anim('size')} />
         <Num label="Position X" min={-p.w} max={p.w} {...anim('x', v => (v - 0.5) * p.w, v => v / p.w + 0.5)} />
         <Num label="Position Y" min={-p.h} max={p.h} {...anim('y', v => (0.5 - v) * p.h, v => 0.5 - v / p.h)} />
         <Num label="Rotation" min={-360} max={360} unit="°" {...anim('rot')} />
+        {c.type === 'text' && <ShapeFields c={c} q={c} em={c.size} set={(k, v) => edit(c, k, v)} pivot={to => setPivot(c, to)} />}
+        {c.type === 'text' && <Check label="Drag pivot" value={S.pivot} set={v => setUi({ pivot: v })} />}
         {c.type === 'image' && <div className="f"><span>Frame</span><div className="row wide"><button onClick={() => fitFrame(c, 'fill')} title="Cover the whole frame, cutting off what does not fit">Fill</button><button onClick={() => fitFrame(c, 'fit')} title="Show the whole picture">Fit</button></div></div>}
         {c.type === 'image' && !c.below && <Choice label="Place" value="" options={[['', 'Choose a place'], ...Object.keys(PLACES).map((k): [string, string] => [k, k])]} set={k => { if (k) placeIn(c, k); }} />}
         {c.type === 'image' && <div className="f"><span>Crop</span><div className="row wide"><button onClick={toggleCrop}>Crop with the mouse</button></div></div>}

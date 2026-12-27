@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react';
-import { bounds, clamp, clipText, dragCrop, isActive, newClip, projectEnd, recrop, render, SAFE, stack, valueAt, wordBoxes } from '../engine.ts';
+import { bounds, clamp, clipText, dragCrop, isActive, linear, newClip, projectEnd, recrop, render, SAFE, stack, undoLinear, valueAt, wordBoxes } from '../engine.ts';
 import { ensureFonts } from '../fonts.ts';
 import { formatTimecode } from '../timecode.ts';
-import { addOverlay, commit, edit, isLocked, jumpEdit, onTick, pause, pictureOf, seek, select, selected, setCrop, setCropShape, setUi, showLyric, shuttle, tapEnd, tapHit, toast, toggleCrop, toggleFull, toggleMute, togglePlay, useStore } from '../store.ts';
+import { addOverlay, commit, edit, isLocked, jumpEdit, onTick, pause, pictureOf, seek, select, selected, setCrop, setCropShape, setPivot, setUi, showLyric, shuttle, tapEnd, tapHit, toast, toggleCrop, toggleFull, toggleMute, togglePlay, useStore } from '../store.ts';
 import type { ImageClip, TextClip } from '../types.ts';
 import { VideoFrames } from '../video.ts';
 import Icon from './Icon.tsx';
@@ -31,7 +31,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
 
   const cropping = () => { const c = S.crop && !S.playing && S.page === 'edit' ? current() : undefined; return c?.type === 'image' && c.id === S.crop ? c : undefined; };
   // Lay an element over a box on the canvas.
-  const cover = (el: HTMLElement, b: Box, k: number) => Object.assign(el.style, { width: `${b.w * k}px`, height: `${b.h * k}px`, transform: `translate(${(b.x - b.w / 2) * k}px, ${(b.y - b.h / 2) * k}px) rotate(${b.r}deg)` });
+  const cover = (el: HTMLElement, b: Box, k: number) => Object.assign(el.style, { width: `${b.w * k}px`, height: `${b.h * k}px`, transform: `translate(${(b.x - b.w / 2) * k}px, ${(b.y - b.h / 2) * k}px) rotate(${b.r}deg) skewX(${b.skew}deg)` });
 
   // video pictures arrive a moment after they are asked for, then trigger another paint
   const [frames] = useState(() => new VideoFrames(1920, () => repaint()));
@@ -53,6 +53,9 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
     if (b) {
       const k = cv.clientWidth / cv.width;
       cover(box.current, b, k);
+      const spot = box.current.querySelector<HTMLElement>('.piv')!, em = c!.size * Math.min(cv.width, cv.height) / 1080;
+      spot.hidden = c!.type !== 'text';
+      if (c!.type === 'text') Object.assign(spot.style, { left: `${50 + c!.px * em / b.full.w * 100 * Math.sign(c!.sx || 1)}%`, top: `${50 + c!.py * em / b.full.h * 100 * Math.sign(c!.sy || 1)}%` });
       // keep the rotate handle reachable when the clip is larger than the viewer
       const f = cv.getBoundingClientRect(), s = host.current!.getBoundingClientRect(), r = b.r * Math.PI / 180, d = b.h * k / 2 + 22;
       const seen = (sign: number) => { const x = f.left + b.x * k + Math.sin(r) * d * sign, y = f.top + b.y * k - Math.cos(r) * d * sign; return x > s.left + 6 && x < s.right - 6 && y > s.top + 6 && y < s.bottom - 6; };
@@ -96,19 +99,27 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
     (document.activeElement as HTMLElement | null)?.blur();
     const clip = c, b = bounds(ctx, clip, S.time, S.assets)!, t = S.time - clip.start;
     const o = { x: valueAt(clip, 'x', t), y: valueAt(clip, 'y', t), size: valueAt(clip, 'size', t), rot: valueAt(clip, 'rot', t) };
-    const r0 = Math.hypot(x0 - b.x, y0 - b.y), a0 = Math.atan2(y0 - b.y, x0 - b.x);
+    // scaling and turning go around the pivot, unless the handle sits right on it
+    const pin = { x: o.x * cv.width, y: o.y * cv.height }, mid = Math.hypot(x0 - pin.x, y0 - pin.y) < Math.hypot(b.w, b.h) * 0.1 ? b : pin, r0 = Math.hypot(x0 - mid.x, y0 - mid.y), a0 = Math.atan2(y0 - mid.y, x0 - mid.x);
+    const off = [(b.x - pin.x) / cv.width, (b.y - pin.y) / cv.height]; // from the pivot to the middle, which is what snaps to the centre
+    const box0 = bounds(ctx, clip, S.time, S.assets, p.clips)!, p0 = clip.type === 'text' ? [clip.px, clip.py] : [0, 0];
     const move = (ev: globalThis.PointerEvent) => {
       const [x, y] = at(ev);
-      if (handle === 'rot') {
-        const d = o.rot + (Math.atan2(y - b.y, x - b.x) - a0) * 180 / Math.PI, n = ((d % 360) + 540) % 360 - 180, near = Math.round(n / 45) * 45;
+      if (handle === 'piv') {
+        if (clip.type !== 'text') return;
+        const em = o.size * Math.min(cv.width, cv.height) / 1080, d = undoLinear(linear(o.rot, clip, em))(x - x0, y - y0);
+        const near = (v: number, side: number, px: number) => { const f = v * clip.size * Math.min(cv.width, cv.height) / 1080 / side, q = Math.round(f * 2) / 2; return S.snap && Math.abs(q) <= 0.5 && Math.abs(f - q) * px < 8 * z ? v * (f ? q / f : 1) : v; }; // edges and middle of the box
+        setPivot(clip, { px: near(p0[0] + d[0], box0.full.w, box0.w), py: near(p0[1] + d[1], box0.full.h, box0.h) });
+      } else if (handle === 'rot') {
+        const d = o.rot + (Math.atan2(y - mid.y, x - mid.x) - a0) * 180 / Math.PI, n = ((d % 360) + 540) % 360 - 180, near = Math.round(n / 45) * 45;
         edit(clip, 'rot', Math.abs(n - near) < 3 ? near : Math.round(n));
-      } else if (handle) edit(clip, 'size', Math.round(clamp(o.size * Math.hypot(x - b.x, y - b.y) / r0, 20, 6000)));
+      } else if (handle) edit(clip, 'size', Math.round(clamp(o.size * Math.hypot(x - mid.x, y - mid.y) / r0, 20, 6000)));
       else {
         let nx = o.x + (x - x0) / cv.width, ny = o.y + (y - y0) / cv.height;
         if (ev.shiftKey) { if (Math.abs(x - x0) > Math.abs(y - y0)) ny = o.y; else nx = o.x; } // Shift keeps to one axis
-        const sx = S.snap && Math.abs(nx - 0.5) < 0.012, sy = S.snap && Math.abs(ny - 0.5) < 0.012;
+        const sx = S.snap && Math.abs(nx + off[0] - 0.5) < 0.012, sy = S.snap && Math.abs(ny + off[1] - 0.5) < 0.012;
         setGuides([sx, sy]);
-        edit(clip, 'x', sx ? 0.5 : nx); edit(clip, 'y', sy ? 0.5 : ny);
+        edit(clip, 'x', sx ? 0.5 - off[0] : nx); edit(clip, 'y', sy ? 0.5 - off[1] : ny);
       }
     };
     const up = (ev: globalThis.PointerEvent) => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); setGuides([false, false]); commit(); if (!handle && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) showLyric(clip); };
@@ -166,7 +177,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
             </div>
           )}
           {guides[0] && <div className="guide gx" />}{guides[1] && <div className="guide gy" />}
-          <div id="box" ref={box} hidden>{['nw', 'ne', 'sw', 'se', 'rot'].map(h => <i key={h} data-h={h} className={h} />)}</div>
+          <div id="box" ref={box} hidden>{['nw', 'ne', 'sw', 'se', 'rot', S.pivot ? 'piv drag' : 'piv'].map(h => <i key={h} data-h={h.slice(0, 3)} className={h} />)}</div>
           {text && <div ref={words}>{text.words.map((w, i) => <i key={i} data-word={i} title={w.w} className={S.words!.includes(i) ? 'word on' : 'word'} onPointerDown={e => pickWord(i, e)} />)}</div>}
           {cut && (
             <div id="crop" ref={cropBox} hidden onPointerDown={cropDown} onDoubleClick={e => { e.stopPropagation(); setUi({ crop: null }); }}>

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { beatTimes, carve, clamp, contentEnd, dragCrop, fitBox, frameSize, isActive, keyNear, lyricBox, lyricSlots, newClip, parseLyrics, projectEnd, recrop, removeKey, scheduleAudio, setKey, soundOf, span, splitClip, splitWords, spreadWords, trimClip, uid, valueAt } from './engine.ts';
+import { beatTimes, bounds, carve, clamp, contentEnd, dragCrop, fitBox, frameSize, isActive, keyNear, linear, lyricBox, lyricSlots, newClip, parseLyrics, projectEnd, recrop, removeKey, scheduleAudio, setKey, soundOf, span, splitClip, splitWords, spreadWords, trimClip, uid, valueAt, wordBoxes } from './engine.ts';
 import { NO_EFFECTS, type Amounts } from './fx.ts';
 import { exportStill, exportVideo, type RenderSettings } from './exporter.ts';
 import { NO_PICTURE, openVideo } from './video.ts';
@@ -26,6 +26,7 @@ interface State {
   jobs: RenderJob[]; toast: string; busy: boolean;
   crop: string | null; cropShape: number; // the clip being cropped by mouse, and the width / height to keep (0 is free)
   words: number[] | null; pop: { x: number; y: number } | null; // words picked in the selected text, and where their popover is
+  pivot: boolean; // the pivot of the selected text can be dragged in the preview
   left: 'media' | 'lyrics' | 'order'; leftOpen: boolean; // the left panel's tab, and whether it shows
   gap: { track: string; from: number; to: number } | null; // empty stretch of a track picked in the timeline
 }
@@ -33,7 +34,7 @@ export const S: State = {
   project: newProject(), assets: new Map(), sel: [], time: 0, playing: false, rate: 1, loop: false, muted: false,
   tool: 'select', snap: true, safe: false, page: 'edit', pps: 90, allLyrics: true, allImages: false, autoPlace: true, retime: true,
   tap: null, menu: null, jobs: [], toast: '', busy: false,
-  crop: null, cropShape: 0, words: null, pop: null, gap: null, left: 'media', leftOpen: true,
+  crop: null, cropShape: 0, words: null, pop: null, gap: null, pivot: false, left: 'media', leftOpen: true,
 };
 
 let version = 0;
@@ -43,7 +44,7 @@ const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f
 export const useStore = () => { useSyncExternalStore(subscribe, () => version); return S; };
 export const onTick = (f: () => void) => { ticks.add(f); return () => { ticks.delete(f); }; }; // playhead moved, no React render
 export const setTime = (t: number) => { S.time = Math.max(0, t); ticks.forEach(f => f()); };
-export const setUi = (patch: Partial<Pick<State, 'tool' | 'snap' | 'safe' | 'page' | 'loop' | 'menu' | 'allLyrics' | 'allImages' | 'autoPlace' | 'retime' | 'crop' | 'cropShape' | 'words' | 'pop' | 'gap' | 'left' | 'leftOpen'>>) => { Object.assign(S, patch); emit(); };
+export const setUi = (patch: Partial<Pick<State, 'tool' | 'snap' | 'safe' | 'page' | 'loop' | 'menu' | 'allLyrics' | 'allImages' | 'autoPlace' | 'retime' | 'crop' | 'cropShape' | 'words' | 'pop' | 'gap' | 'left' | 'leftOpen' | 'pivot'>>) => { Object.assign(S, patch); emit(); };
 
 let toastTimer = 0;
 export function toast(msg: string) {
@@ -147,7 +148,7 @@ export function jumpKey(c: Clip, k: Animatable, dir: 1 | -1) {
 /* ---------- timeline edits ---------- */
 
 export function select(ids: string[]) {
-  S.sel = [...new Set(ids.flatMap(id => { const c = S.project.clips.find(c => c.id === id); return c ? [id, ...linked(c).map(o => o.id)] : []; }))]; S.crop = S.words = S.pop = S.gap = null; emit();
+  S.sel = [...new Set(ids.flatMap(id => { const c = S.project.clips.find(c => c.id === id); return c ? [id, ...linked(c).map(o => o.id)] : []; }))]; S.crop = S.words = S.pop = S.gap = null; S.pivot = false; emit();
 }
 // Bring a tapped lyric up in the lyrics list.
 export function showLyric(c: Clip) {
@@ -470,8 +471,8 @@ export function placeIn(c: ImageClip, name: string) {
 
 export function applyLayout(kind: 'stack' | 'side') {
   const tall = portrait(), pos = kind === 'stack'
-    ? { image: { x: 0.5, y: tall ? 0.29 : 0.36, size: tall ? 580 : 520 }, text: { x: 0.5, y: tall ? 0.505 : 0.82, wrap: 0.86, size: 190 } }
-    : { image: { x: 0.27, y: 0.5, size: tall ? 470 : 680 }, text: { x: 0.73, y: 0.5, wrap: 0.48, size: tall ? 125 : 170 } };
+    ? { image: { x: 0.5, y: tall ? 0.29 : 0.36, size: tall ? 580 : 520 }, text: { x: 0.5, y: tall ? 0.505 : 0.82, wrap: 0.86, size: 190, px: 0, py: 0 } }
+    : { image: { x: 0.27, y: 0.5, size: tall ? 470 : 680 }, text: { x: 0.73, y: 0.5, wrap: 0.48, size: tall ? 125 : 170, px: 0, py: 0 } };
   for (const c of S.project.clips) if (isPicture(c) || isLyric(c)) Object.assign(c, pos[c.type]);
   commit();
 }
@@ -551,6 +552,31 @@ export function previewClip(c: Clip) { const back = stopAt?.[1] ?? S.time; setTi
 
 export const pickedWords = () => { const c = selected().find((c): c is TextClip => c.type === 'text'); return c && S.words ? { c, words: S.words.filter(i => c.words[i]) } : null; };
 export function editWords(fn: (w: Word, c: TextClip) => void) { const p = pickedWords(); if (p && !isLocked(p.c)) editOne(() => p.words.forEach(i => fn(p.c.words[i], p.c))); }
+// Move the pivot and leave the text where it is.
+export function setPivot(c: TextClip, to: { px?: number; py?: number }) {
+  const { w, h } = S.project, u = Math.min(w, h) / 1080, t = localTime(c);
+  for (const o of targets(c)) {
+    const px = to.px ?? o.px, py = to.py ?? o.py, [dx, dy] = linear(valueAt(o, 'rot', t), o, valueAt(o, 'size', t) * u)(px - o.px, py - o.py);
+    o.x += dx / w; o.y += dy / h; o.keys.x?.forEach(k => (k.v += dx / w)); o.keys.y?.forEach(k => (k.v += dy / h)); o.px = px; o.py = py;
+  }
+  emit(); commitSoon();
+}
+export function setWordPivot(at: (w: Word, i: number) => { px?: number; py?: number }) {
+  editWords((o, c) => {
+    const to = at(o, c.words.indexOf(o)), px = to.px ?? o.px ?? 0, py = to.py ?? o.py ?? 0, [dx, dy] = linear(o.r ?? 0, o, c.size * (o.size ?? 1))(px - (o.px ?? 0), py - (o.py ?? 0));
+    o.x = (o.x ?? 0) + dx; o.y = (o.y ?? 0) + dy; o.px = px; o.py = py;
+  });
+}
+// To the middle, an edge or a corner: fx and fy run from -0.5 to 0.5 across the box.
+export function pivotTo(c: TextClip, fx: number, fy: number) {
+  const { w, h } = S.project, ctx = new OffscreenCanvas(w, h).getContext('2d')!, u = Math.min(w, h) / 1080;
+  if (S.words) {
+    const all = wordBoxes(ctx, { ...c, reveal: 'all' }, c.start + c.dur / 2);
+    return setWordPivot((q, i) => { const b = all.find(o => o.i === i), em = c.size * u * (q.size ?? 1); return b ? { px: fx * b.full.w / em, py: fy * b.full.h / em } : {}; });
+  }
+  const b = bounds(ctx, c, c.start + localTime(c), S.assets, S.project.clips);
+  if (b) setPivot(c, { px: fx * b.full.w / (c.size * u), py: fy * b.full.h / (c.size * u) });
+}
 export function separatePicked() {
   const p = pickedWords(), { w, h } = S.project;
   if (!p?.words.length || isLocked(p.c)) return;

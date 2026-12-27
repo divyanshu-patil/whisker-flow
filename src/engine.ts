@@ -2,7 +2,7 @@
 // so they cannot drift apart. No DOM access outside of canvas creation.
 
 import { EFFECT_NAMES, EFFECTS, needsShader, NO_EFFECTS, shadePixels, type Amounts } from './fx.ts';
-import type { Animatable, AnimName, Asset, Assets, AudioClip, Blend, Clip, ClipOf, Ease, Frames, ImageAsset, ImageClip, LoopName, MaskName, Motion, OwnPose, Pose, Project, Reveal, TextClip, TransName, VisualClip, Word } from './types.ts';
+import type { Animatable, AnimName, Asset, Assets, AudioClip, Blend, Clip, ClipOf, Ease, Frames, ImageAsset, ImageClip, LoopName, MaskName, Motion, OwnPose, Pose, Project, Reveal, Shape, TextClip, TransName, VisualClip, Word } from './types.ts';
 
 export const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 export const uid = () => Math.random().toString(36).slice(2, 10);
@@ -161,7 +161,7 @@ export function newClip<T extends Clip['type']>(type: T, props: Partial<ClipOf<T
     image: () => ({ ...visual(), asset: '', backdrop: false, mask: { type: 'none' as const, size: 80, x: 0, y: 0, turn: 0, soft: 0, flip: false }, key: { on: false, color: '#00c800', range: 35, soft: 20 }, size: 640, flip: false, radius: 0, crop: { l: 0, t: 0, r: 0, b: 0 },
       fx: { brightness: 100, contrast: 100, saturate: 100, hue: 0, grayscale: 0, sepia: 0 } }),
     text: () => ({ ...visual(), out: { type: 'puff' as const, dur: 0.2 }, lyric: false, size: 170, font: 'Italianno', weight: 400, italic: false, color: '#121318', accent: '#ff2e4d', gradient: false, color2: '#ff2e4d', caps: 'none', box: { a: 0, color: '#ffffff', pad: 28, radius: 24, same: false },
-      align: 'center', spacing: 0, leading: 0.95, wrap: 0.86,
+      align: 'center', spacing: 0, leading: 0.95, wrap: 0.86, sx: 1, sy: 1, skew: 0, px: 0, py: 0,
       reveal: 'word', unit: { type: 'blur', dur: 0.12 }, leave: { type: 'none', dur: 0.2 }, flow: true, curve: 0, words: [] }),
     audio: () => ({ asset: '', volume: 1, pan: 0, fadeIn: 0, fadeOut: 0, low: 0, mid: 0, high: 0, reverb: 0 }),
   }[type]();
@@ -422,8 +422,23 @@ function prepText(ctx: Ctx, c: TextClip, W: number, u: number) {
   return { px, widths, steps, full, letters };
 }
 
+// Scale, lean, then turn: what a text's own settings do to a point measured from its pivot. And the way back.
+type Linear = (x: number, y: number) => [number, number];
+export const linear = (r: number, { sx = 1, sy = 1, skew = 0 }: Partial<Shape>, s = 1): Linear => {
+  const f = r * Math.PI / 180, cos = Math.cos(f), sin = Math.sin(f), k = Math.tan(skew * Math.PI / 180);
+  return (x, y) => { const a = (x * sx + y * k) * s, b = y * sy * s; return [a * cos - b * sin, a * sin + b * cos]; };
+};
+export const undoLinear = (l: Linear): Linear => { const [a, b] = l(1, 0), [c, d] = l(0, 1), det = a * d - b * c || 1e-6; return (x, y) => [(d * x - c * y) / det, (a * y - b * x) / det]; };
+// From a point in a clip, measured from its middle, to the canvas.
+const NO_SHAPE: Shape = { sx: 1, sy: 1, skew: 0, px: 0, py: 0 };
+function onCanvas(c: TextClip | ImageClip, t: number, W: number, H: number): Linear {
+  const q = c.type === 'text' ? c : NO_SHAPE, em = c.size * Math.min(W, H) / 1080, l = linear(valueAt(c, 'rot', t), q, valueAt(c, 'size', t) / c.size), X = valueAt(c, 'x', t) * W, Y = valueAt(c, 'y', t) * H;
+  return (x, y) => { const [a, b] = l(x - q.px * em, y - q.py * em); return [X + a, Y + b]; };
+}
+const reshaped = (w: Word) => !!(w.x || w.y || w.r || w.skew || (w.sx ?? 1) !== 1 || (w.sy ?? 1) !== 1);
+
 // The visible pieces of a text clip at local time t.
-interface Unit { i: number; s: string; x: number; y: number; w: number; r: number; k: number; color: string; an: ReturnType<typeof mix> } // k: size of this word
+interface Unit { i: number; s: string; x: number; y: number; w: number; r: number; k: number; color: string; an: ReturnType<typeof mix>; cx: number; cy: number } // k: size of this word. cx, cy: its middle
 function textUnits(c: TextClip, m: Prepared, t: number) {
   const units: Unit[] = [], n = c.words.length, D = Math.max(0.001, c.unit.dur);
   // from: when the word comes in, or null if it is simply there
@@ -432,7 +447,7 @@ function textUnits(c: TextClip, m: Prepared, t: number) {
     (m.letters?.[i] ?? [{ g: cased(c, w.w), x: 0, w: m.widths[i] }]).forEach((l, j) => {
       const at = from === null ? w.in ? 0 : null : from + j * step;
       if (at !== null && t < at) return;
-      units.push({ i, s: l.g, k, x: x + l.x, y, w: l.w, r: 0, color, an: mix(at === null ? {} : motionPose(move, clamp((t - at) / Math.max(0.001, move.dur)), 0.12)) });
+      units.push({ i, s: l.g, k, x: x + l.x, y, w: l.w, r: 0, color, cx: x, cy: y, an: mix(at === null ? {} : motionPose(move, clamp((t - at) / Math.max(0.001, move.dur)), 0.12)) });
       leaving.push(away); ends.push(end);
     });
   };
@@ -460,7 +475,7 @@ function textUnits(c: TextClip, m: Prepared, t: number) {
     const away = leaving[j], dur = Math.max(0.001, away.dur), gap = Math.min(away.gap ?? 0.05, c.dur * 0.5 / all);
     if (away.type !== 'none') q.an = mix(q.an, motionPose(away, 1 - clamp((t - (ends[j] - dur - (all - 1 - j) * gap)) / dur), 0.12));
     if (c.loop.type === 'wave') q.y += Math.sin(t * 4 * c.loop.speed - q.x / m.px * 1.6) * m.px * 0.12 * c.loop.amount;
-    if (bend) { const f = q.x / R, r = R - q.y; q.x = r * Math.sin(f); q.y = R - r * Math.cos(f) - R * (1 - Math.cos(bend / 2)) / 2; q.r = f; } // along a circle, centred on where the straight line was
+    if (bend) { const f = q.x / R, r = R - q.y; q.x = r * Math.sin(f); q.y = R - r * Math.cos(f) - R * (1 - Math.cos(bend / 2)) / 2; q.r = f; const g = q.cx / R, z = R - q.cy; q.cx = z * Math.sin(g); q.cy = R - z * Math.cos(g) - R * (1 - Math.cos(bend / 2)) / 2; } // along a circle, centred on where the straight line was
   });
   return units;
 }
@@ -676,15 +691,16 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
   const paint = (g: Ctx, t: number, st: ReturnType<typeof state>) => {
     const { p, units } = st, b = c.type === 'image' ? bake(still, c, t * c.speed + c.offset, frame, fx, time) : null, k = c.size * u / Math.max(b?.w ?? 1, b?.h ?? 1);
     const [bw, bh] = c.type === 'text' ? [text!.full.w + text!.px * 0.5, text!.full.h + text!.px * 0.3] : b ? [b.w * k, b.h * k] : [0, 0]; // room for swashes around text
+    const own = c.type === 'text' ? c : NO_SHAPE, em = c.size * u, turn = (deg: number, s: number, sx: number, sy: number, skew: number) => { g.rotate(deg * Math.PI / 180); g.transform(s * sx, 0, Math.tan(skew * Math.PI / 180) * s, s * sy, 0, 0); };
     g.save();
     if (p.sweep < 1) { g.beginPath(); g.rect(0, 0, W * p.sweep, H); g.clip(); }
     if (p.iris < 1) { g.beginPath(); g.arc(W / 2, H / 2, p.iris * Math.hypot(W, H) / 2, 0, 7); g.clip(); }
     if (back) g.drawImage(back, p.x - valueAt(c, 'x', t) * W, p.y - valueAt(c, 'y', t) * H, W, H); // moves with a transition, not with the clip's own position
     if (p.cut || p.wipe < 1) {
-      g.translate(p.rest.x, p.rest.y); g.rotate(p.rest.r * Math.PI / 180); g.scale(p.rest.s, p.rest.s);
+      g.translate(p.rest.x, p.rest.y); turn(p.rest.r, p.rest.s, own.sx, own.sy, own.skew); g.translate(-own.px * em, -own.py * em);
       g.beginPath(); g.rect(-bw / 2, -bh / 2, bw * p.wipe, bh); g.clip(); g.resetTransform();
     }
-    g.translate(p.x, p.y); g.rotate(p.r * Math.PI / 180); g.transform(p.s * p.sx, 0, Math.tan(p.skew * Math.PI / 180) * p.s, p.s * p.sy, 0, 0); g.translate(0, p.h * bh);
+    g.translate(p.x, p.y); turn(p.r, p.s, p.sx * own.sx, p.sy * own.sy, p.skew + own.skew); g.translate(-own.px * em, p.h * bh - own.py * em);
     if (c.type === 'text') {
       g.font = fontOf(c, text!.px); g.letterSpacing = `${c.spacing * u}px`;
       g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
@@ -696,6 +712,8 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
       }
       for (const pass of c.border.w ? ['stroke', 'fill'] : ['fill']) for (const n of units) {
         g.save();
+        const w = c.words[n.i];
+        if (reshaped(w)) { g.translate(n.cx + (w.x ?? 0) * u, n.cy + (w.y ?? 0) * u); turn(w.r ?? 0, 1, w.sx ?? 1, w.sy ?? 1, w.skew ?? 0); g.translate(-n.cx - (w.px ?? 0) * em * n.k, -n.cy - (w.py ?? 0) * em * n.k); }
         const q = n.an, s = q.s * n.k, tall = text!.px * n.k * 1.25;
         g.translate(n.x, n.y); g.rotate(n.r);
         if (q.cut || q.wipe < 1) { const wide = q.cut ? W : n.w + tall * 0.4; g.beginPath(); g.rect(-wide / 2, -tall / 2, wide * q.wipe, tall); g.clip(); }
@@ -789,13 +807,19 @@ export function lyricBox(ctx: Ctx, clips: Clip[]) {
 }
 // Where each word on screen is, as boxes like bounds() gives.
 export function wordBoxes(ctx: Ctx, c: TextClip, time: number) {
-  const { width: W, height: H } = ctx.canvas, u = Math.min(W, H) / 1080, t = time - c.start, m = prepText(ctx, c, W, u), s = valueAt(c, 'size', t) / c.size, rot = valueAt(c, 'rot', t), r = rot * Math.PI / 180;
-  const at = new Map<number, { l: number; r: number; t: number; b: number }>();
+  const { width: W, height: H } = ctx.canvas, u = Math.min(W, H) / 1080, t = time - c.start, m = prepText(ctx, c, W, u), s = valueAt(c, 'size', t) / c.size, rot = valueAt(c, 'rot', t), out = onCanvas(c, t, W, H);
+  const at = new Map<number, { l: number; r: number; t: number; b: number; cx: number; cy: number }>();
   for (const q of textUnits(c, m, t)) {
-    const o = at.get(q.i) ?? { l: Infinity, r: -Infinity, t: Infinity, b: -Infinity }, h = m.px * q.k * 0.5;
-    at.set(q.i, { l: Math.min(o.l, q.x - q.w / 2), r: Math.max(o.r, q.x + q.w / 2), t: Math.min(o.t, q.y - h), b: Math.max(o.b, q.y + h) });
+    const o = at.get(q.i) ?? { l: Infinity, r: -Infinity, t: Infinity, b: -Infinity, cx: q.cx, cy: q.cy }, h = m.px * q.k * 0.5;
+    at.set(q.i, { ...o, l: Math.min(o.l, q.x - q.w / 2), r: Math.max(o.r, q.x + q.w / 2), t: Math.min(o.t, q.y - h), b: Math.max(o.b, q.y + h) });
   }
-  return [...at].map(([i, o]) => { const x = (o.l + o.r) / 2 * s, y = (o.t + o.b) / 2 * s; return { i, x: valueAt(c, 'x', t) * W + x * Math.cos(r) - y * Math.sin(r), y: valueAt(c, 'y', t) * H + x * Math.sin(r) + y * Math.cos(r), w: (o.r - o.l) * s, h: (o.b - o.t) * s, r: rot }; });
+  return [...at].map(([i, o]) => {
+    const q = c.words[i], em = m.px * (q.size ?? 1), full = { w: o.r - o.l, h: o.b - o.t };
+    let x = (o.l + o.r) / 2, y = (o.t + o.b) / 2;
+    if (reshaped(q)) { const [a, b] = linear(q.r ?? 0, q)(x - o.cx - (q.px ?? 0) * em, y - o.cy - (q.py ?? 0) * em); x = o.cx + (q.x ?? 0) * u + a; y = o.cy + (q.y ?? 0) * u + b; }
+    [x, y] = out(x, y);
+    return { i, x, y, w: full.w * s * Math.abs((q.sx ?? 1) * c.sx), h: full.h * s * Math.abs((q.sy ?? 1) * c.sy), r: rot + (q.r ?? 0), skew: 0, full };
+  });
 }
 // Cut a text so the picked words become a text of their own, each part starting when its first word is sung.
 export function splitWords(c: TextClip, picked: number[]): TextClip[] {
@@ -853,8 +877,9 @@ export function bounds(ctx: Ctx, c: TextClip | ImageClip, time: number, assets: 
     if (!a || a.type === 'audio') return null;
     [w, h] = imageSize(a, c).map(v => v * u);
   }
-  const s = valueAt(c, 'size', t) / c.size;
-  return { x: valueAt(c, 'x', t) * W, y: valueAt(c, 'y', t) * H, w: w * s, h: h * s, r: valueAt(c, 'rot', t) };
+  const s = valueAt(c, 'size', t) / c.size, q = c.type === 'text' ? c : NO_SHAPE, [x, y] = onCanvas(c, t, W, H)(0, 0);
+  // full: its size before scaling. skew: as CSS wants it, applied after the height
+  return { x, y, w: w * s * Math.abs(q.sx), h: h * s * Math.abs(q.sy), r: valueAt(c, 'rot', t), skew: Math.atan(Math.tan(q.skew * Math.PI / 180) / (q.sy || 1)) * 180 / Math.PI, full: { w, h } };
 }
 
 // What Instagram covers on a 9:16 reel, as shares of the frame: name on top, caption at the bottom, buttons down the right side.
