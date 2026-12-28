@@ -1089,7 +1089,7 @@ export async function startRender(o: RenderSettings, name: string) {
     job.status = 'done'; job.progress = 1; job.note = `${(blob.size / 1e6).toFixed(1)} MB in ${((performance.now() - t0) / 1000).toFixed(1)} s. Saved to your downloads.`;
   } catch (e) {
     job.status = signal.aborted ? 'cancelled' : 'failed';
-    if (!signal.aborted) { console.error(e); job.note = e instanceof Error ? e.message : String(e); }
+    if (!signal.aborted) { console.error(e); job.note = !(e instanceof Error) ? String(e) : /dynamically imported/.test(e.message) ? 'The video encoder could not be loaded. Check that the app is still running, reload this page and render again. Your project is saved.' : e.message; }
   }
   emit();
 }
