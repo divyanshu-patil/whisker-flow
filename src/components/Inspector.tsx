@@ -3,7 +3,7 @@ import { ANIMS, BLENDS, clipText, EASES, LOOPS, MASKS, newClip, REVEALS, setClip
 import { EFFECT_NAMES, EFFECTS } from '../fx.ts';
 import { nearestWeight, weightsOf } from '../fonts.ts';
 import { EFFECT_SETS, RAMPS, TEXT_STYLES } from '../styles.ts';
-import { applyLayout, applyStyle, canCut, copyMotion, cutAll, deleteStyle, edit, editOne, editWords, fitFrame, hasCut, isLocked, isPicture, isVideo, keysHere, linked, localTime, lyricClips, markBeats, mediaDur, motions, myStyles, normalize, onTick, pickedWords, pivotTo, PLACES, placeIn, previewClip, read, replaceImage, saveStyle, select, selected, separatePicked, setCrop, targets, undoCut, setEase, setEffects, setPivot, setWordPivot, setRamp, setSpeed, setTiming, setUi, toAllLyrics, toggleCrop, transitionEverywhere, twins, useStore } from '../store.ts';
+import { applyLayout, applyStyle, canCut, copyMotion, cutAll, deleteStyle, edit, editOne, editWords, fitFrame, hasCut, isLocked, isPicture, isVideo, keysHere, limitOne, linked, localTime, lyricClips, markBeats, mediaDur, motions, myStyles, normalize, onTick, pickedWords, pivotTo, PLACES, placeIn, previewClip, read, replaceImage, saveStyle, select, selected, separatePicked, setCrop, targets, undoCut, setEase, setEffects, setPivot, setWordPivot, setRamp, setSpeed, setTiming, setUi, toAllLyrics, toggleCrop, transitionEverywhere, twins, useStore } from '../store.ts';
 import type { Animatable, AudioClip, Ease, EffectName, ImageClip, Motion, Project, Shape, TextClip, VisualClip } from '../types.ts';
 import { Check, Choice, Color, Num, Section, TimeField } from './controls.tsx';
 import FontPicker from './FontPicker.tsx';
@@ -99,7 +99,7 @@ const AudioPanel = ({ c }: { c: AudioClip }) => {
 
 const Words = ({ c }: { c: TextClip }) => {
   const [draft, setDraft] = useState<string | null>(null); // holds trailing spaces and blank lines that the clip itself drops
-  return <textarea rows={2} aria-label="Text" value={draft ?? clipText(c)} onBlur={() => setDraft(null)} onChange={e => { const text = e.target.value; setDraft(text); editOne(() => setClipText(c, text)); }} />;
+  return <textarea rows={2} aria-label="Text" value={draft ?? clipText(c)} onBlur={() => { if (draft !== null) limitOne(c.id); setDraft(null); }} onChange={e => { const text = e.target.value; setDraft(text); editOne(() => setClipText(c, text)); }} />;
 };
 
 const CURVES = names(EASES).filter(([k]) => k !== 'hold');

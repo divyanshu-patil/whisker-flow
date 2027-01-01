@@ -61,6 +61,7 @@ export interface ImageClip extends VisualClip {
 }
 export interface TextClip extends VisualClip, Shape { // its x and y say where the pivot is
   type: 'text'; lyric: boolean; words: Word[];
+  line?: string; // the lyric was too long and got split: parts of one line share this
   font: string; weight: number; italic: boolean; color: string; accent: string;
   gradient: boolean; color2: string; caps: 'none' | 'upper' | 'lower';
   box: { a: number; color: string; pad: number; radius: number; same: boolean }; // same: as large as the largest lyric needs
@@ -84,6 +85,7 @@ export interface Project {
   tracks: Track[]; // top layer first
   clips: Clip[];
   caption: string; // text to post with the reel
+  maxChars?: number; // longest lyric to show at a time, in characters. 0 or missing: no limit
 }
 
 export interface StoredAsset { project?: string; id: string; // project: the one it was imported into

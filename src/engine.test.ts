@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, resizeBox, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
+import { cutWords, limitLyrics, parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, resizeBox, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
 import { formatTimecode, parseTimecode } from './timecode.ts';
 import type { Clip, Project } from './types.ts';
 
@@ -123,6 +123,15 @@ const line = newClip('text', { start: 10, dur: 4, words: [{ w: 'a', t: 0.2 }, { 
 assert.deepEqual(splitWords(line, [1]).map(c => [c.start, c.dur, c.words.map(w => [w.w, w.t])]), [[10, 1, [['a', 0.2]]], [11, 1, [['b', 0]]], [12, 2, [['c', 0], ['d', 1]]]]);
 assert.deepEqual(splitWords({ ...line, words: line.words.map(w => ({ ...w, t: 0 })) }, [0, 1]).map(c => [c.start, c.dur]), [[10, 2], [12, 2]]); // no times
 assert.equal(new Set(splitWords(line, [1, 2]).map(c => c.id)).size, 3); assert.equal(splitWords(line, [0, 1, 2, 3]).length, 1);
+// a limit on characters: parts are about equal, keep the song's times, and go back together when it is raised
+const cutAt = (s: string, n: number) => cutWords(tokenize(s), n).join();
+assert.deepEqual([cutAt('I love you so much', 0), cutAt('I love you so much', 15), cutAt('I love you so much', 10), cutAt('a extraordinary b', 5), cutAt('मैं तुम से', 4)], ['0', '0,3', '0,3', '0,1,2', '0,2']);
+const song3 = [newClip('text', { lyric: true, start: 10, dur: 5, words: tokenize('one two three four five').map((w, i) => ({ ...w, t: i })) }), newClip('text', { start: 0, words: tokenize('a title that is never split') })];
+const texts = (l: Clip[]) => l.map(c => [clipText(c as typeof line), c.start, c.dur]), cut9 = limitLyrics(song3, 9), cut5 = limitLyrics(cut9, 5);
+assert.deepEqual(texts(cut9), [['one two', 10, 2], ['three', 12, 1], ['four five', 13, 2], ['a title that is never split', 0, 2]]);
+assert.equal(cut5.length, 6); assert.deepEqual(texts(limitLyrics(cut5, 0)), texts(song3)); assert.deepEqual((limitLyrics(cut5, 0)[0] as typeof line).words.map(w => w.t), [0, 1, 2, 3, 4]);
+assert.ok(limitLyrics(cut9, 9).every((c, i) => c === cut9[i])); // nothing to do leaves every clip alone
+(cut9[1] as typeof line).color = '#123456'; assert.equal(limitLyrics(cut9, 0).length, 4); // styled on its own: not swallowed
 // pictures fitted to lyric lines: repeated when too few, shared when too many, always up to the last line's end
 const two = [{ start: 1, dur: 2 }, { start: 3, dur: 4 }];
 assert.deepEqual(lyricSlots(two, 1), [{ i: 0, start: 1, dur: 2 }, { i: 0, start: 3, dur: 4 }]);

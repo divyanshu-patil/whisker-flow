@@ -230,6 +230,7 @@ export function splitClip<C extends Clip>(c: C, time: number): C | null {
   if (c.type === 'audio' && b.type === 'audio') { c.fadeOut = 0; b.fadeIn = 0; return b; }
   if (c.type !== 'audio' && b.type !== 'audio') c.out.type = 'none';
   if (c.type === 'text' && b.type === 'text') {
+    delete b.line; // cut by hand, so it stays cut
     const n = c.words.filter(w => w.t < cut).length;
     if (n < c.words.length) {
       const first = b.words[n].t;
@@ -856,10 +857,38 @@ export function splitWords(c: TextClip, picked: number[]): TextClip[] {
     const b = structuredClone(c), words = b.words.slice(i, at[k + 1] ?? n), first = k ? words[0].t : 0;
     b.start = c.start + from[k]; b.dur = (from[k + 1] ?? c.dur) - from[k];
     b.words = words.map(w => ({ ...w, t: clamp(w.t - first, 0, b.dur * 0.9) }));
-    delete b.words.at(-1)!.br;
+    delete b.words.at(-1)!.br; delete b.line;
     if (k) { b.id = uid(); if (b.link) b.link += `/${k}`; shiftKeys(b, -from[k]); }
     return b;
   });
+}
+// Where to cut words so no part is longer than max characters, as the first word of each part. Parts come out about equally long.
+// A single word longer than that stays whole.
+export function cutWords(words: Word[], max: number): number[] {
+  if (!max) return [0];
+  const size = words.map(w => graphemes(w.w).length), cut = (most: number) => { let n = 0; return size.flatMap((s, i) => { const fits = i && n + 1 + s <= most; n = fits ? n + 1 + s : s; return fits ? [] : [i]; }); };
+  const few = cut(max); let m = 1;
+  while (cut(m).length > few.length) m++;
+  return cut(m);
+}
+// Split every lyric that is longer than max characters. Parts of a line split before are put together again first, so any limit can be tried.
+// Parts that were moved, trimmed or styled on their own since then are left as they are.
+export function limitLyrics(clips: Clip[], max: number, free: (c: Clip) => boolean = () => true): Clip[] {
+  const look = ({ id, start, dur, words, keys, link, ...rest }: TextClip) => JSON.stringify([rest, Object.entries(keys).map(([k, v]) => [k, v.map(q => ({ ...q, t: Math.round((q.t + start) * 1000) }))])]);
+  const lines: TextClip[][] = [], now = new Map<Clip, Clip[]>();
+  for (const c of clips.filter((c): c is TextClip => c.type === 'text' && c.lyric && c.words.length > 0 && free(c)).sort((a, b) => a.start - b.start)) {
+    const l = c.line && lines.findLast(([o]) => o.line === c.line), o = l && l.at(-1)!;
+    if (o && Math.abs(o.start + o.dur - c.start) < 2e-3 && look(o) === look(c)) l.push(c); else lines.push([c]);
+  }
+  for (const l of lines) {
+    const [a] = l, end = l.at(-1)!, whole: TextClip = { ...structuredClone(a), dur: end.start + end.dur - a.start, words: l.flatMap(c => c.words.map(w => ({ ...w, t: w.t + c.start - a.start }))) };
+    const cuts = cutWords(whole.words, max);
+    let n = 0; if (cuts.join() === l.map(c => (n += c.words.length) - c.words.length).join()) continue; // as it is already
+    const parts = splitWords(whole, whole.words.flatMap((_, i) => (cuts.filter(k => k <= i).length % 2 ? [] : [i]))), line = a.line ?? uid();
+    for (const q of parts) if (parts.length > 1) q.line = line; else delete q.line;
+    l.forEach((c, i) => now.set(c, i ? [] : parts));
+  }
+  return clips.flatMap(c => now.get(c) ?? [c]);
 }
 // Size every line of a text to fill the width.
 export function fitWords(ctx: Ctx, c: TextClip, width: number) {

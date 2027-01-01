@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { beatTimes, bounds, carve, clamp, contentEnd, dragCrop, fitBox, frameSize, isActive, keyNear, linear, lyricBox, lyricSlots, newClip, parseLyrics, projectEnd, recrop, render, removeKey, scheduleAudio, setKey, soundOf, span, splitClip, splitWords, spreadWords, trimClip, uid, valueAt, wordBoxes } from './engine.ts';
+import { beatTimes, bounds, carve, clamp, contentEnd, dragCrop, fitBox, frameSize, isActive, keyNear, linear, lyricBox, limitLyrics, lyricSlots, newClip, parseLyrics, projectEnd, recrop, render, removeKey, scheduleAudio, setKey, soundOf, span, splitClip, splitWords, spreadWords, trimClip, uid, valueAt, wordBoxes } from './engine.ts';
 import { cutOut, findCut, type Cut } from './cutout.ts';
 import { NO_EFFECTS, type Amounts } from './fx.ts';
 import { exportStill, exportVideo, type RenderSettings } from './exporter.ts';
@@ -206,7 +206,7 @@ export function trimToPlayhead(edge: 'l' | 'r') {
 export function overwrite(placed: Clip[]) { S.project.clips = carve(S.project.clips, placed); commit(); }
 
 // Copies are linked to each other, not to the clips they came from.
-export const copies = (cs: Clip[]) => { const tag = uid(); return structuredClone(cs).map(c => ({ ...c, id: uid(), ...(c.link && { link: c.link + tag }) })); };
+export const copies = (cs: Clip[]) => { const tag = uid(); return structuredClone(cs).map(c => ({ ...c, id: uid(), ...(c.link && { link: c.link + tag }), ...('line' in c && { line: undefined }) })); }; // a copy is never joined to what it was copied from
 
 let clipboard: Clip[] = [];
 export function copySelected(cut = false) {
@@ -232,7 +232,7 @@ export function duplicateSelected() {
   const made = copies(src).map(c => ({ ...c, start: c.start + shift }));
   S.project.clips.push(...made); S.sel = made.map(c => c.id); overwrite(made);
 }
-const OWN = ['again', 'cut', 'id', 'type', 'start', 'dur', 'offset', 'speed', 'off', 'track', 'asset', 'words', 'lyric', 'crop', 'flip', 'keys', 'link', 'below', 'key', 'mask'];
+const OWN = ['again', 'cut', 'id', 'type', 'start', 'dur', 'offset', 'speed', 'off', 'track', 'asset', 'words', 'lyric', 'line', 'crop', 'flip', 'keys', 'link', 'below', 'key', 'mask'];
 const styleOf = (c?: Clip): object => (c ? structuredClone(Object.fromEntries(Object.entries(c).filter(([k]) => !OWN.includes(k)))) : {});
 export function pasteAttributes() {
   const from = clipboard[0], to = editable().filter(c => c.type === from?.type);
@@ -599,6 +599,16 @@ export function separatePicked() {
 }
 export function joinWords(c: TextClip) { c.words.forEach(w => { delete w.br; delete w.size; }); S.pop = null; commit(); }
 
+// Keep lyrics within the project's limit of characters at a time. only: just this one, after its words changed.
+function limit(only?: string) {
+  const p = S.project, had = new Set(S.sel);
+  p.clips = limitLyrics(p.clips, p.maxChars ?? 0, c => !isLocked(c) && (!only || c.id === only));
+  S.sel = S.sel.filter(id => p.clips.some(c => c.id === id));
+  if (had.size !== S.sel.length || S.words) { S.words = null; S.pop = null; }
+}
+export const setMaxChars = (n: number) => editOne(() => { S.project.maxChars = Math.round(n); limit(); });
+export function limitOne(id: string) { if (S.project.maxChars) { limit(id); commit(); } }
+
 export function importLyrics(text: string, name = 'lyrics') {
   const p = S.project, heard = p.clips.filter(c => c.type === 'audio'), songs = heard.filter(c => !c.link);
   const song = (songs.length ? songs : heard).reduce((m, c) => Math.max(m, c.start + c.dur), 0);
@@ -609,7 +619,7 @@ export function importLyrics(text: string, name = 'lyrics') {
   p.clips = p.clips.filter(c => !isLyric(c));
   const track = old[0]?.track ?? trackFor('text', 0, 1e6);
   p.clips.push(...lines.map(l => newClip('text', { ...textSpot(), ...textLook(), ...style, ...l, start: l.start + (window ? window[0] : 0), track, lyric: true })));
-  S.sel = []; commit();
+  S.sel = []; limit(); commit();
   toast(`${lines.length} lyric lines ${old.length ? 'replaced the old ones' : 'added'}.${timed ? '' : ' Use tap sync to match them to the song.'}`);
 }
 
