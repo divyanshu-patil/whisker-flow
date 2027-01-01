@@ -158,7 +158,8 @@ const visual = (): Omit<VisualClip, 'id' | 'track' | 'start' | 'dur' | 'offset' 
 export function newClip<T extends Clip['type']>(type: T, props: Partial<ClipOf<T>> = {}): ClipOf<T> {
   const base = { id: uid(), type, track: '', start: 0, dur: 2, offset: 0, speed: 1, keys: {}, off: false };
   const own = {
-    image: () => ({ ...visual(), asset: '', backdrop: false, mask: { type: 'none' as const, size: 80, x: 0, y: 0, turn: 0, soft: 0, flip: false }, key: { on: false, color: '#00c800', range: 35, soft: 20 }, size: 640, flip: false, radius: 0, crop: { l: 0, t: 0, r: 0, b: 0 },
+    image: () => ({ ...visual(), in: { type: 'none' as const, dur: 0.15 }, mblur: 0, asset: '', // pictures stay as they are until an effect is chosen
+      backdrop: false, mask: { type: 'none' as const, size: 80, x: 0, y: 0, turn: 0, soft: 0, flip: false }, key: { on: false, color: '#00c800', range: 35, soft: 20 }, size: 640, flip: false, radius: 0, crop: { l: 0, t: 0, r: 0, b: 0 },
       fx: { brightness: 100, contrast: 100, saturate: 100, hue: 0, grayscale: 0, sepia: 0 } }),
     text: () => ({ ...visual(), out: { type: 'puff' as const, dur: 0.2 }, lyric: false, size: 170, font: 'Italianno', weight: 400, italic: false, color: '#121318', accent: '#ff2e4d', gradient: false, color2: '#ff2e4d', caps: 'none', box: { a: 0, color: '#ffffff', pad: 28, radius: 24, same: false },
       align: 'center', spacing: 0, leading: 0.95, wrap: 0.86, sx: 1, sy: 1, skew: 0, px: 0, py: 0,

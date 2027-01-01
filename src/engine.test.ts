@@ -94,6 +94,7 @@ for (const h of ['', 'n', 'e', 's', 'w', 'nw', 'ne', 'sw', 'se']) for (const d o
 
 // animations: settled at the end, and a preset turned into a custom one starts from the same place
 for (const type of ['maskUp', 'slam', 'skew', 'glitch'] as const) { assert.deepEqual(motionPose({ type, dur: 1 }, 1, 1), {}); const a = motionPose({ type, dur: 1 }, 0, 1), b = motionPose(toOwn({ type, dur: 1 }, 1), 0, 1); for (const k of ['x', 'h', 's', 'a'] as const) near(b[k] ?? 0, a[k] ?? (k === 's' || k === 'a' ? 1 : 0)); }
+assert.deepEqual([newClip('image').in.type, newClip('image').mblur], ['none', 0]); // a picture is left alone until someone picks an effect
 assert.equal(newClip('image', { effects: { glow: 40 } } as object).effects.vhs, 0); // clips from before an effect existed
 
 // beats: a decaying thump every half second

@@ -433,7 +433,7 @@ const textSpot = () => (portrait() ? { x: 0.5, y: 0.505, size: 190 } : { x: 0.72
 // Dark ink suits the plain background but vanishes over footage.
 const onVideo = () => ({ color: '#ffffff', shadow: { color: '#000000', a: 0.6, blur: 24, x: 0, y: 4 } });
 const textLook = () => (S.project.clips.some(isVideo) ? onVideo() : {});
-const imageSpot = () => (portrait() ? { x: 0.5, y: 0.29, size: 580 } : { x: 0.29, y: 0.5, size: 680 });
+const imageSpot = () => { const c = imageClips().at(-1); return c ? { x: c.x, y: c.y, size: c.size } : portrait() ? { x: 0.5, y: 0.29, size: 580 } : { x: 0.29, y: 0.5, size: 680 }; }; // where the last one is, but not its effects
 
 export const pictureOf = (c: ImageClip) => { if (c.below) return { w: S.project.w, h: S.project.h }; const a = S.assets.get(c.asset); return a && a.type !== 'audio' ? a : null; };
 const WHOLE = { l: 0, t: 0, r: 0, b: 0 };
@@ -496,7 +496,7 @@ export function addTitle() {
 export function addAdjustment() {
   const dur = projectEnd(S.project);
   if (!dur) return toast('Add something to the timeline first.');
-  const c = newClip('image', { below: true, start: 0, dur, in: { type: 'none', dur: 0.15 }, size: frameSize(S.project, { l: 0, t: 0, r: 0, b: 0 }, S.project, 'fill') });
+  const c = newClip('image', { below: true, start: 0, dur, size: frameSize(S.project, { l: 0, t: 0, r: 0, b: 0 }, S.project, 'fill') });
   c.track = trackFor('effect', 0, dur);
   S.project.clips.push(c); S.sel = [c.id]; commit();
 }
@@ -614,7 +614,7 @@ export function syncToLyrics(kind: 'image' | 'video' | 'both') {
   const used = new Set(p.clips.map(c => (c.type === 'text' ? '' : sourceOf(c)))), pool = p.media.flatMap(id => { const a = S.assets.get(id); return a && !used.has(id) && wants(a.type) ? [a] : []; });
   if (!lines.length || !(fresh.length + pool.length)) return toast(`Add lyrics and at least one ${kind === 'both' ? 'image or video' : kind} first.`);
   const src: Clip[][] = structuredClone([...fresh.map(c => twins(c) as Clip[]), ...pool.map(a => (a.type === 'video' ? videoClips(a, end)
-    : [newClip('image', { ...imageSpot(), ...styleOf(imageClips().at(-1)), asset: a.id, start: end, track: trackFor('image', end, 1) })]))]);
+    : [newClip('image', { ...imageSpot(), asset: a.id, start: end, track: trackFor('image', end, 1) })]))]);
   drop(have.flatMap(c => twins(c)));
   const from = new Map<number, number>(); // where a video that comes back carries on
   const made = lyricSlots(lines, src.length).flatMap(({ i, start, dur }) => {
@@ -733,7 +733,7 @@ export async function importFiles(list: Iterable<File>, place = S.autoPlace, ove
 // A video's picture fills the frame and its sound goes on an audio track, linked to it.
 function videoClips(a: VideoAsset, start: number, track?: Track, soundOnly = false, look: Partial<ImageClip> = {}) {
   const made: Clip[] = [], base = { asset: a.id, start, dur: a.dur, ...(a.buffer && !soundOnly && { link: uid() }) };
-  if (!soundOnly) made.push(newClip('image', { ...base, in: { type: 'none', dur: 0.15 }, size: frameSize(a, { l: 0, t: 0, r: 0, b: 0 }, S.project, 'fill'), track: track?.id ?? trackFor('video', start, a.dur), ...look }));
+  if (!soundOnly) made.push(newClip('image', { ...base, size: frameSize(a, { l: 0, t: 0, r: 0, b: 0 }, S.project, 'fill'), track: track?.id ?? trackFor('video', start, a.dur), ...look }));
   if (a.buffer) made.push(newClip('audio', { ...base, track: soundOnly && track ? track.id : trackFor(soundOnly ? 'audio' : 'sound', start, a.dur) }));
   return made;
 }
@@ -752,7 +752,7 @@ export function insertAsset(id: string, start: number, trackId?: string, soundOn
   if (!a) return;
   if (a.type === 'video') return insertVideo(a, start, lane, soundOnly);
   const t = lane?.kind === (a.type === 'audio' ? 'audio' : 'visual') ? lane : undefined;
-  const c = a.type === 'audio' ? newClip('audio', { asset: id, start, dur: a.dur }) : newClip('image', { ...imageSpot(), ...styleOf(imageClips().at(-1)), asset: id, start, dur: 2 });
+  const c = a.type === 'audio' ? newClip('audio', { asset: id, start, dur: a.dur }) : newClip('image', { ...imageSpot(), asset: id, start, dur: 2 });
   c.track = t?.id ?? trackFor(c.type, start, c.dur);
   S.project.clips.push(c); S.sel = [c.id]; overwrite([c]);
 }
@@ -800,14 +800,14 @@ export function removeAsset(id: string) {
 
 // New images take the lyric lines that have none yet, then follow on at 1.5 s each.
 export function placeImages(pics: Asset[]) {
-  const have = imageClips(), style = styleOf(have.at(-1));
+  const have = imageClips(), spot = imageSpot();
   const open = lyricClips().filter(l => !have.some(c => c.start < l.start + l.dur - 0.05 && c.start + c.dur > l.start + 0.05));
   let t = Math.max(0, ...have.map(c => c.start + c.dur), ...open.slice(0, pics.length).map(l => l.start + l.dur));
   const track = have[0]?.track ?? trackFor('image', 0, 1e6);
   const made = pics.map((a, i) => {
     const slot = open[i] ?? { start: t, dur: 1.5 };
     if (!open[i]) t += 1.5;
-    return newClip('image', { ...imageSpot(), ...style, asset: a.id, start: slot.start, dur: slot.dur, track });
+    return newClip('image', { ...spot, asset: a.id, start: slot.start, dur: slot.dur, track });
   });
   S.project.clips.push(...made); S.sel = [made[0].id]; commit();
 }
@@ -836,6 +836,7 @@ export async function saveCopy() {
 const upgrade = (p: Project): Project => ({ ...newProject(), ...p, tracks: p.tracks.map(t => ({ ...newTrack(t.name, t.kind), ...t })), clips: p.clips.map(c => {
   const next = newClip(c.type, c), cut = p.clips.some(o => o.type === 'text' && o.track === c.track && o.in.type === 'none' && Math.abs(o.start - c.start - c.dur) < 1e-3); // cut in two: the words stay on screen
   if (next.type === 'text' && c.type === 'text' && !c.leave && c.out.type === 'none' && !cut) next.out = newClip('text').out; // text used to vanish at its end
+  if (next.type === 'image' && next.in.type === 'blur' && next.in.dur === 0.15 && next.mblur === 1) { next.in.type = 'none'; next.mblur = 0; } // pictures used to start out with this blur, without anyone choosing it
   return next;
 }) });
 // A project saved as a file becomes a new project here.
