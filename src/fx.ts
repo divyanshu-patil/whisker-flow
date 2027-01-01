@@ -25,7 +25,7 @@ precision highp float;
 ${EFFECT_NAMES.map((k, i) => `#define f_${k} fx[${i}]`).join('\n')}
 uniform float fx[${EFFECT_NAMES.length}];
 uniform sampler2D img; uniform vec2 size, edge; uniform vec3 key, dark, light; uniform bool keyed;
-uniform float range, soft, seed, time;
+uniform float range, soft, seed, time; uniform vec3 lens; // lens: middle and radius of the fisheye on a text, in the units of a
 in vec2 uv; out vec4 result;
 vec2 a; float spread;
 float h1(float p) { p = fract(p * .1031); p *= p + 33.33; p *= p + p; return fract(p); }
@@ -59,7 +59,8 @@ vec2 warp(vec2 q) {
   vec2 c = (q - .5) * a; float r = length(c), R = length(a) * .5;
   if (f_kaleido > 0.) { float n = 6.28318 / (3. + floor(f_kaleido * 9.)), t = mod(atan(c.y, c.x) + time * .25, n); t = abs(t - n * .5); c = r * vec2(cos(t), sin(t)); }
   if (f_swirl > 0.) { float t = 7. * f_swirl * pow(max(0., 1. - r / R), 2.); c = mat2(cos(t), sin(t), -sin(t), cos(t)) * c; }
-  if (f_bulge > 0.) c *= pow(max(r, 1e-4) / R, f_bulge * .9);
+  if (f_bulge > 0. && lens.z > 0.) { vec2 m = lens.xy - a * .5, k = c - m; float n = length(k) / lens.z; if (n < 1.) c = m + k * mix(1. - .65 * f_bulge, 1., n * n); } // the rim stays where it is, so the text keeps its width
+  else if (f_bulge > 0.) c *= pow(max(r, 1e-4) / R, f_bulge * .9);
   if (f_ripple > 0.) c += c / max(r, 1e-3) * sin(r * 38. - time * 9.) * .022 * f_ripple;
   if (f_pixels > 0.) { float n = mix(160., 9., sqrt(f_pixels)); c = (floor(c * n) + .5) / n; }
   q = c / a + .5;
@@ -161,7 +162,8 @@ function start() {
 export const needsShader = (v: Amounts, key?: ImageClip['key']) => !!key?.on || EFFECT_NAMES.some(k => v[k] && k !== 'glow' && k !== 'blur');
 
 // Runs the effects on a canvas, in place. time drives the moving ones, pad is the empty margin around the picture.
-export function shadePixels(ctx: OffscreenCanvasRenderingContext2D, v: Amounts, tone: VisualClip['tone'], key: ImageClip['key'] | undefined, time: number, pad: number) {
+// lens: x, y and radius of the fisheye in pixels. Without it the fisheye fills the picture.
+export function shadePixels(ctx: OffscreenCanvasRenderingContext2D, v: Amounts, tone: VisualClip['tone'], key: ImageClip['key'] | undefined, time: number, pad: number, lens?: number[]) {
   const { gl, at } = start(), { width: w, height: h } = ctx.canvas;
   const colour = (name: string, css: string) => { const n = parseInt(css.slice(1), 16); gl.uniform3f(at(name), (n >> 16) / 255, (n >> 8 & 255) / 255, (n & 255) / 255); };
   if (gl.canvas.width !== w || gl.canvas.height !== h) { gl.canvas.width = w; gl.canvas.height = h; gl.viewport(0, 0, w, h); }
@@ -170,6 +172,7 @@ export function shadePixels(ctx: OffscreenCanvasRenderingContext2D, v: Amounts, 
   gl.uniform1i(at('keyed'), +!!key?.on); colour('key', key?.color ?? '#00ff00'); colour('dark', tone.dark); colour('light', tone.light);
   gl.uniform1fv(at('fx'), EFFECT_NAMES.map(k => v[k] / 100));
   gl.uniform1f(at('range'), (key?.range ?? 0) / 200); gl.uniform1f(at('soft'), Math.max(0.001, (key?.soft ?? 0) / 200));
+  const short = Math.min(w, h) - pad * 2; gl.uniform3f(at('lens'), ...(lens ? [(lens[0] - pad) / short, (lens[1] - pad) / short, lens[2] / short] : [0, 0, 0]) as [number, number, number]);
   gl.uniform1f(at('time'), time); gl.uniform1f(at('seed'), Math.floor(time * 12) % 6); // six grain patterns, so still pictures stay cached
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   ctx.save(); ctx.resetTransform(); ctx.globalCompositeOperation = 'copy'; ctx.drawImage(gl.canvas, 0, 0); ctx.restore();

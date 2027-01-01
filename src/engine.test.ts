@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
+import { asShown, cutWords, keptLetters, limitLyrics, parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, resizeBox, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
 import { formatTimecode, parseTimecode } from './timecode.ts';
 import type { Clip, Project } from './types.ts';
 
@@ -76,6 +76,8 @@ assert.deepEqual([valueAt(held, 'x', 0.9), valueAt(held, 'x', 1.25)], [0, 1.25])
 const A = newClip('image', { track: 'V', start: 0, dur: 2 }), B = newClip('image', { track: 'V', start: 2, dur: 2, trans: { type: 'dissolve', dur: 0.5 } }), C = newClip('image', { track: 'V', start: 5, dur: 1, trans: { type: 'push', dur: 0.5 } });
 const reelOf = { tracks: [{ id: 'V', kind: 'visual' }], clips: [A, B, C] } as unknown as Project, on = (t: number) => stack(reelOf, t).map(c => [A, B, C].indexOf(c as typeof A)).join();
 assert.deepEqual([on(1.9), on(2.2), on(2.6), on(5.1)], ['0', '0,1', '1', '2']); assert.equal(leaving(reelOf).size, 1);
+const lyric = newClip('text', { track: 'V', start: 0, dur: 5 }), clear = { tracks: reelOf.tracks, clips: [A, lyric, B], bg: { none: true } } as unknown as Project;
+assert.deepEqual(stack(clear, 2.2), [lyric]); assert.equal(leaving(clear).size, 0); // a transparent project shows only its text
 assert.equal(splitClip(B, 3)!.trans.type, 'none'); // cutting a clip does not repeat its transition
 
 // cropping: what stays visible stays put, whatever the rotation or flip
@@ -90,8 +92,17 @@ assert.deepEqual(dragCrop(none, 'se', -30, -20), { l: 0, r: 30, t: 0, b: 20 });
 assert.deepEqual(dragCrop({ l: 20, r: 20, t: 0, b: 0 }, 'move', 50, 9), { l: 40, r: 0, t: 0, b: 0 }); // stops at the edge
 for (const h of ['', 'n', 'e', 's', 'w', 'nw', 'ne', 'sw', 'se']) for (const d of [-70, -5, 5, 70]) { const q = dragCrop({ l: 20, r: 30, t: 10, b: 15 }, h, d, d / 2, 0.75), w = 100 - q.l - q.r, hh = 100 - q.t - q.b; near(w / hh, 0.75); assert.ok(Math.min(q.l, q.r, q.t, q.b) > -1e-9 && w > 0, `${h} ${d}`); }
 
+// resizing: the opposite side stays put unless it grows around its middle, and edges jump to lines
+const rb = { x: 100, y: 100, w: 80, h: 40, r: 0 }, rz = (h: string, dx: number, dy: number, o: object = {}, b = rb) => { const q = resizeBox(b, h, dx, dy, { keep: false, middle: false, min: 0.1, near: 5, ...o }); return [q.x, q.y, q.kx, q.ky].map(v => +v.toFixed(4)); };
+assert.deepEqual(rz('se', 80, 40, { keep: true }), [140, 120, 2, 2]); assert.deepEqual(rz('nw', 40, 20, { keep: true }), [120, 110, 0.5, 0.5]);
+assert.deepEqual(rz('se', 40, 40, { keep: true, middle: true }), [100, 100, 2.2, 2.2]); assert.deepEqual(rz('se', 40, 0), [120, 100, 1.5, 1]); assert.deepEqual(rz('e', 40, 99), [120, 100, 1.5, 1]);
+assert.deepEqual(rz('e', 0, 40, {}, { ...rb, r: 90 }), [100, 120, 1.5, 1]); // along its own side when turned
+assert.deepEqual(rz('e', 57, 0, { lines: [[200], []] }), [130, 100, 1.75, 1]); assert.deepEqual(rz('e', 50, 0, { lines: [[200], []] }), [125, 100, 1.625, 1]);
+assert.deepEqual(rz('se', 58, 29, { keep: true, lines: [[200], [300]] }), [130, 115, 1.75, 1.75]); assert.deepEqual(rz('e', -500, 0), [64, 100, 0.1, 1]);
+
 // animations: settled at the end, and a preset turned into a custom one starts from the same place
 for (const type of ['maskUp', 'slam', 'skew', 'glitch'] as const) { assert.deepEqual(motionPose({ type, dur: 1 }, 1, 1), {}); const a = motionPose({ type, dur: 1 }, 0, 1), b = motionPose(toOwn({ type, dur: 1 }, 1), 0, 1); for (const k of ['x', 'h', 's', 'a'] as const) near(b[k] ?? 0, a[k] ?? (k === 's' || k === 'a' ? 1 : 0)); }
+assert.deepEqual([newClip('image').in.type, newClip('image').mblur], ['none', 0]); // a picture is left alone until someone picks an effect
 assert.equal(newClip('image', { effects: { glow: 40 } } as object).effects.vhs, 0); // clips from before an effect existed
 
 // beats: a decaying thump every half second
@@ -112,6 +123,22 @@ const line = newClip('text', { start: 10, dur: 4, words: [{ w: 'a', t: 0.2 }, { 
 assert.deepEqual(splitWords(line, [1]).map(c => [c.start, c.dur, c.words.map(w => [w.w, w.t])]), [[10, 1, [['a', 0.2]]], [11, 1, [['b', 0]]], [12, 2, [['c', 0], ['d', 1]]]]);
 assert.deepEqual(splitWords({ ...line, words: line.words.map(w => ({ ...w, t: 0 })) }, [0, 1]).map(c => [c.start, c.dur]), [[10, 2], [12, 2]]); // no times
 assert.equal(new Set(splitWords(line, [1, 2]).map(c => c.id)).size, 3); assert.equal(splitWords(line, [0, 1, 2, 3]).length, 1);
+// a limit on characters: parts are about equal, keep the song's times, and go back together when it is raised
+const cutAt = (s: string, n: number) => cutWords(tokenize(s), n).join();
+assert.deepEqual([cutAt('I love you so much', 0), cutAt('I love you so much', 15), cutAt('I love you so much', 10), cutAt('a extraordinary b', 5), cutAt('मैं तुम से', 4)], ['0', '0,3', '0,3', '0,1,2', '0,2']);
+const song3 = [newClip('text', { lyric: true, start: 10, dur: 5, words: tokenize('one two three four five').map((w, i) => ({ ...w, t: i })) }), newClip('text', { start: 0, words: tokenize('a title that is never split') })];
+const texts = (l: Clip[]) => l.map(c => [clipText(c as typeof line), c.start, c.dur]), cut9 = limitLyrics(song3, 9), cut5 = limitLyrics(cut9, 5);
+assert.deepEqual(texts(cut9), [['one two', 10, 2], ['three', 12, 1], ['four five', 13, 2], ['a title that is never split', 0, 2]]);
+assert.equal(cut5.length, 6); assert.deepEqual(texts(limitLyrics(cut5, 0)), texts(song3)); assert.deepEqual((limitLyrics(cut5, 0)[0] as typeof line).words.map(w => w.t), [0, 1, 2, 3, 4]);
+assert.ok(limitLyrics(cut9, 9).every((c, i) => c === cut9[i])); // nothing to do leaves every clip alone
+(cut9[1] as typeof line).color = '#123456'; assert.equal(limitLyrics(cut9, 0).length, 4); // styled on its own: not swallowed
+// letters kept from one text to the next: whole words first, then the nearest of the same letter, none used twice
+const row = (s: string) => s.split(' ').flatMap((w, i) => [...w].map((s, j) => ({ i, s, x: i * 100 + j * 10, y: 0 })));
+const kept2 = (a: string, b: string) => { const A = row(a), B = row(b), m = keptLetters(A, B); assert.equal(new Set(m.values()).size, m.size); return [...m].sort(([p], [q]) => p - q).map(([j, i]) => `${B[j].s}${A[i].i}>${B[j].i}`).join(' '); };
+assert.equal(kept2('hey', 'been'), 'e0>0'); assert.equal(kept2('ab', 'cd'), ''); assert.equal(kept2('eel the', 'the'), 't1>0 h1>0 e1>0');
+const t1 = newClip('text', { id: 'k1', track: 'V', start: 0, dur: 2, words: tokenize('old'), leave: { type: 'pop', dur: 0.2 } }), t2 = newClip('text', { id: 'k2', track: 'V', start: 2, dur: 2, words: tokenize('new'), trans: { type: 'letters', dur: 0.5 } }), far = { ...t2, start: 2.5 };
+const two2 = (b: typeof t2) => ({ tracks: reelOf.tracks, clips: [t1, b] }) as unknown as Project;
+assert.deepEqual([asShown(two2(t2), t2).reveal, asShown(two2(t2), t1).leave.type, asShown(two2(far), far).reveal, asShown(two2(far), t1).leave.type], ['all', 'none', 'word', 'pop']); // only between texts that touch
 // pictures fitted to lyric lines: repeated when too few, shared when too many, always up to the last line's end
 const two = [{ start: 1, dur: 2 }, { start: 3, dur: 4 }];
 assert.deepEqual(lyricSlots(two, 1), [{ i: 0, start: 1, dur: 2 }, { i: 0, start: 3, dur: 4 }]);

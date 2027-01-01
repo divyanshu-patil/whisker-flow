@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import { Num } from './controls.tsx';
 import Dialog from './Dialog.tsx';
 import Icon from './Icon.tsx';
 import { clipText, isActive, setClipText } from '../engine.ts';
 import { formatTimecode } from '../timecode.ts';
 import {
-  addOverlay, addTitle, editOne, imageClips, importLyrics, insertAsset, lyricClips, onTick, placeImages, removeAsset, reorderImages, seek, select, setUi, shiftLyrics, syncToLyrics, tapStart, useStore,
+  addOverlay, addTitle, editOne, imageClips, importLyrics, insertAsset, limitOne, lyricClips, onTick, placeImages, removeAsset, reorderImages, seek, select, setMaxChars, setUi, shiftLyrics, syncToLyrics, tapStart, useStore,
 } from '../store.ts';
 
 type Pick = (accept: string) => void;
@@ -66,11 +67,13 @@ const LyricsPanel = ({ pick }: { pick: Pick }) => {
             {([[-5, 'Five frames earlier'], [-1, 'One frame earlier'], [1, 'One frame later'], [5, 'Five frames later']] as const).map(([n, name]) => <button key={n} aria-label={name} title={name} onClick={() => shiftLyrics(n)}>{n > 0 ? `+${n}` : n}</button>)}</span>
         </div>
       ) : <p className="hint">LRC, SRT and VTT files keep their timing. For plain text, tap along to the song to time it.</p>}
+      <Num label="Max characters" min={0} max={80} def={0} value={S.project.maxChars ?? 0} set={setMaxChars} />
+      <p className="hint">{S.project.maxChars ? `Lyrics show at most ${S.project.maxChars} characters at a time. Longer lines are split in time with the song. Raise it to join them again.` : 'Set this to split long lyrics, so only a few words show at a time. 0 is no limit.'}</p>
       <div className="lines" ref={list}>
         {lines.map(c => (
           <div key={c.id} data-lyric={c.id} className={S.sel.includes(c.id) ? 'line sel' : 'line'} onPointerDown={e => { if (!e.button) { select([c.id]); seek(c.start); } }}>
             <button className="ghost tc" title="Go to this line" onClick={() => { select([c.id]); seek(c.start); }}>{formatTimecode(c.start, S.project.fps).slice(3)}</button>
-            <textarea rows={1} aria-label="Lyric line" value={draft?.id === c.id ? draft.text : clipText(c).replace(/\n/g, ' ')} title="Double-click a word, or select a few, to style them on their own" onFocus={() => { if (!S.sel.includes(c.id)) { select([c.id]); seek(c.start); } }} onBlur={() => setDraft(null)}
+            <textarea rows={1} aria-label="Lyric line" value={draft?.id === c.id ? draft.text : clipText(c).replace(/\n/g, ' ')} title="Double-click a word, or select a few, to style them on their own" onFocus={() => { if (!S.sel.includes(c.id)) { select([c.id]); seek(c.start); } }} onBlur={() => { if (draft) limitOne(c.id); setDraft(null); }}
               onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.blur(); } }}
               onSelect={e => { // words touched by the text selection
                 const el = e.currentTarget, [a, b] = [el.selectionStart ?? 0, el.selectionEnd ?? 0], box = el.getBoundingClientRect();

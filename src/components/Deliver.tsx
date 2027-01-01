@@ -43,28 +43,30 @@ const ReelCheck = ({ p, o, length }: { p: Project; o: RenderSettings; length: nu
 const Deliver = () => {
   const S = useStore(), p = S.project, [name, setName] = useState<string | null>(null);
   const [o, setO] = useState<RenderSettings>({ short: 1080, fps: p.fps, quality: 0.14, wholeTimeline: !p.range, audio: true });
-  const set = (patch: Partial<RenderSettings>) => setO({ ...o, ...patch }), [a, b] = renderSpan(p, o.wholeTimeline);
+  const set = (patch: Partial<RenderSettings>) => setO({ ...o, ...patch }), [a, b] = renderSpan(p, o.wholeTimeline), full = renderSpan(p, true)[1];
   const busy = S.jobs.some(j => j.status === 'rendering'), tags = p.caption.match(/#[\p{L}\p{N}_]+/gu)?.length ?? 0;
   return (
     <aside id="left" className="panel">
       <div className="tabs"><h2>Render settings</h2></div>
       <div className="scroll pad">
         <label className="field"><span>File name</span><input type="text" value={name ?? fileName()} onChange={e => setName(e.target.value)} /></label>
-        <label className="field"><span>Format</span><span className="fixed">MP4, H.264 and AAC</span></label>
+        <label className="field"><span>Format</span><span className="fixed">{p.bg.none ? 'WebM, VP9 with transparency' : 'MP4, H.264 and AAC'}</span></label>
+        <label className="field"><span>Background</span><select value={p.bg.none ? 'none' : 'fill'} onChange={e => { const none = e.target.value === 'none'; editOne(() => (p.bg.none = none)); }}><option value="fill">Normal, everything shown</option><option value="none">Transparent, text only</option></select></label>
         <label className="field"><span>Resolution</span><select value={o.short} onChange={e => set({ short: +e.target.value })}>
           {[720, 1080, 1440, 2160].map(s => <option key={s} value={s}>{outSize(p, s).join(' x ')}{s === 1080 && isReel(p) ? ' (Reels)' : ''}</option>)}</select></label>
         <label className="field"><span>Frame rate</span><select value={o.fps} onChange={e => set({ fps: +e.target.value })}>{[24, 25, 30, 60].map(f => <option key={f} value={f}>{f} fps</option>)}</select></label>
         <label className="field"><span>Quality</span><select value={o.quality} onChange={e => set({ quality: +e.target.value })}><option value={0.07}>Small file</option><option value={0.14}>High</option><option value={0.28}>Best</option></select></label>
         <label className="field"><span>Render</span><select value={o.wholeTimeline ? 'all' : 'range'} onChange={e => set({ wholeTimeline: e.target.value === 'all' })}><option value="all">Entire timeline</option><option value="range" disabled={!p.range}>In to out range</option></select></label>
         <label className="field"><span>Export audio</span><input type="checkbox" checked={o.audio} onChange={e => set({ audio: e.target.checked })} /></label>
-        <p className="hint">Length {formatTimecode(b - a, o.fps)}</p>
-        {b > a && <ReelCheck p={p} o={o} length={b - a} />}
-        <button disabled={b <= a} onClick={() => void saveCover()} title="Move the playhead to the frame you want first">Save this frame as the cover</button>
+        {b - a > full - 0.05 ? <p className="hint">Length {formatTimecode(b - a, o.fps)}</p>
+          : <ul className="checks" role="status"><li className="bad"><b>!</b><span>Only {formatTimecode(b - a, o.fps)} of {formatTimecode(full, o.fps)}</span><button onClick={() => set({ wholeTimeline: true })}>Render all</button></li></ul>}
+        {b > a && !p.bg.none && <ReelCheck p={p} o={o} length={b - a} />}
+        {!p.bg.none && <button disabled={b <= a} onClick={() => void saveCover()} title="Move the playhead to the frame you want first">Save this frame as the cover</button>}
         <label id="caption"><span>Caption</span>
           <textarea rows={5} maxLength={2200} placeholder="Caption and hashtags to post with the reel" value={p.caption} onChange={e => { const v = e.target.value; editOne(() => (p.caption = v)); }} />
           <span className="hint" role="status">{p.caption.length} of 2200 characters, {tags} of 30 hashtags{tags > 30 ? '. Instagram will refuse this many' : ''}</span></label>
       </div>
-      <div className="go"><button className="main big" disabled={busy || b <= a} onClick={() => void startRender(o, (name ?? fileName()).replace(/\.mp4$/i, '').replace(/[\\/:*?"<>|]/g, '').trim() || 'reel')}>{busy ? 'Rendering…' : 'Render'}</button></div>
+      <div className="go"><button className="main big" disabled={busy || b <= a} onClick={() => void startRender(o, (name ?? fileName()).replace(/\.(mp4|webm)$/i, '').replace(/[\\/:*?"<>|]/g, '').trim() || 'reel')}>{busy ? 'Rendering…' : 'Render'}</button></div>
     </aside>
   );
 };

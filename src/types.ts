@@ -4,7 +4,7 @@ export type AnimName = 'none' | 'blur' | 'fade' | 'pop' | 'zoom' | 'rise' | 'whi
   | 'maskUp' | 'maskDown' | 'wipe' | 'flip' | 'turn' | 'stretch' | 'elastic' | 'swing' | 'skew' | 'slam' | 'grow' | 'flicker' | 'glitch' | 'puff' | 'own'; // own: made by hand, see Motion
 export type LoopName = 'none' | 'float' | 'pulse' | 'wiggle' | 'sway' | 'jitter' | 'shake' | 'spin' | 'beat' | 'wave' | 'drift' | 'heartbeat' | 'flicker';
 export type TransName = 'none' | 'dissolve' | 'flash' | 'black' | 'push' | 'pushUp' | 'zoom' | 'spin' | 'blur'
-  | 'pushRight' | 'pushDown' | 'wipe' | 'iris' | 'rush' | 'glitch' | 'pixels' | 'swirl' | 'ripple' | 'leak' | 'shake';
+  | 'pushRight' | 'pushDown' | 'wipe' | 'iris' | 'rush' | 'glitch' | 'pixels' | 'swirl' | 'ripple' | 'leak' | 'shake' | 'letters';
 export type Ease = 'smooth' | 'linear' | 'in' | 'out' | 'back' | 'elastic' | 'bounce' | 'hold';
 export type EffectName = 'glow' | 'rays' | 'leak' | 'bokeh' | 'sparkle' | 'strobe' | 'blur' | 'zoomblur' | 'shake' | 'split' | 'sharpen' | 'vignette' | 'vhs' | 'glitch' | 'scan' | 'film' | 'grain'
   | 'wave' | 'ripple' | 'swirl' | 'bulge' | 'mirror' | 'tiles' | 'kaleido' | 'pixels' | 'warm' | 'duotone' | 'poster' | 'thermal' | 'invert' | 'neon' | 'sketch' | 'dots' | 'snow' | 'rain';
@@ -50,6 +50,7 @@ export interface ImageClip extends VisualClip {
   cut?: { from: string; auto: boolean; points: CutPoint[] }; // its asset is a cutout of the picture `from`
   again?: boolean; // put here by Sync to lyrics because there were too few pictures; the next sync replaces it
   type: 'image'; asset: string; // a picture or a video
+  sx: number; sy: number; // stretched width and height
   below?: boolean; // adjustment clip: its picture is everything on the layers under it
   backdrop: boolean; // fill the frame behind it with a blurred copy
   mask: { type: MaskName; size: number; x: number; y: number; turn: number; soft: number; flip: boolean };
@@ -60,12 +61,14 @@ export interface ImageClip extends VisualClip {
 }
 export interface TextClip extends VisualClip, Shape { // its x and y say where the pivot is
   type: 'text'; lyric: boolean; words: Word[];
+  line?: string; // the lyric was too long and got split: parts of one line share this
   font: string; weight: number; italic: boolean; color: string; accent: string;
   gradient: boolean; color2: string; caps: 'none' | 'upper' | 'lower';
   box: { a: number; color: string; pad: number; radius: number; same: boolean }; // same: as large as the largest lyric needs
   align: 'left' | 'center' | 'right'; spacing: number; leading: number; wrap: number;
   reveal: Reveal; unit: Motion; leave: Motion; flow: boolean; // unit, leave: each word or letter coming in and going out
   curve: number; // bends the line: 100 is half a circle
+  keep: { ease: Ease; in: Motion; out: Motion }; // for the transition that keeps letters: how those travel, how new ones arrive, and how the old text's other ones leave
 }
 export interface AudioClip extends BaseClip { type: 'audio'; asset: string; volume: number; pan: number; fadeIn: number; fadeOut: number; low: number; mid: number; high: number; reverb: number }
 export type Clip = ImageClip | TextClip | AudioClip;
@@ -76,13 +79,14 @@ export interface Track { id: string; name: string; kind: TrackKind; muted: boole
 
 export interface Project {
   v: 1; name: string; w: number; h: number; fps: number;
-  bg: { c1: string; c2: string; angle: number };
+  bg: { c1: string; c2: string; angle: number; none?: boolean }; // none: transparent, and only text is shown
   range: [number, number] | null; markers: number[];
   end?: number; // where the video ends, if marked by hand. Otherwise it ends with the last clip
   media: string[]; // asset ids in the media pool
   tracks: Track[]; // top layer first
   clips: Clip[];
   caption: string; // text to post with the reel
+  maxChars?: number; // longest lyric to show at a time, in characters. 0 or missing: no limit
 }
 
 export interface StoredAsset { project?: string; id: string; // project: the one it was imported into

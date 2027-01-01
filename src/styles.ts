@@ -21,6 +21,7 @@ export const TEXT_STYLES: Record<string, Style> = {
   Slam: { font: 'Anton', size: 190, caps: 'upper', color: '#ffffff', shadow: soft(), unit: { type: 'slam', dur: 0.22 } },
   'VHS tape': { font: 'Courier Prime', weight: 700, size: 92, caps: 'upper', color: '#f4f4ff', effects: { vhs: 60, scan: 30, glow: 25 }, reveal: 'letter', unit: { type: 'none', dur: 0.05 }, flow: false },
   Arch: { font: 'Righteous', size: 104, color: '#ffb3d1', border: { w: 5, color: '#3b1030' }, curve: 45, unit: { type: 'swing', dur: 0.6 }, flow: false },
+  Fisheye: { font: 'Inter', weight: 800, size: 130, color: '#ffffff', shadow: soft(), leading: 0.9, effects: { bulge: 70 }, unit: { type: 'grow', dur: 0.2 } },
 };
 
 // Several effects at once.

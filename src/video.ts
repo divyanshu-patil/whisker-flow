@@ -1,7 +1,7 @@
 // Reading video files. Preview and render share VideoFrames, so both show the same source frame.
 
 import type { CanvasSink, InputAudioTrack, WrappedCanvas } from 'mediabunny';
-import { leaving, sourceTime, tailOf } from './engine.ts';
+import { isShown, leaving, sourceTime, tailOf } from './engine.ts';
 import type { Assets, Frames, ImageClip, Project, VideoAsset } from './types.ts';
 
 export const NO_PICTURE = 'no picture';
@@ -58,7 +58,7 @@ export class VideoFrames implements Frames {
     const shown = new Set(p.tracks.filter(k => !k.muted).map(k => k.id)), jobs = new Map<string, Promise<void>>(), next = leaving(p);
     for (const c of p.clips) {
       const tail = tailOf(next.get(c.id));
-      if (c.type !== 'image' || c.off || !shown.has(c.track) || t < c.start - ahead || t >= c.start + c.dur + tail) continue;
+      if (c.type !== 'image' || !isShown(p, c) || !shown.has(c.track) || t < c.start - ahead || t >= c.start + c.dur + tail) continue;
       const a = assets.get(c.asset);
       if (a?.type === 'video') jobs.set(c.id, this.#seek(c, a, sourceTime(c, t, fps, tail)));
     }

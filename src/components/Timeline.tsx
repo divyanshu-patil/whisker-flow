@@ -3,7 +3,7 @@ import { clamp, clipText, contentEnd, projectEnd, rate, songClips, soundOf, TRAN
 import { formatTimecode } from '../timecode.ts';
 import {
   addAdjustment, addOverlay, addTitle, addTrack, addTransition, canPaste, commit, copies, copySelected, cutOnBeats, duplicateSelected, editOne, emit, fitToBeats, gapAt, insertAsset, isLocked, isVideo, linked, markBeats, markEnd, mediaDur, moveLayer, moveTrack, onTick, overwrite, paste, pasteAttributes, pause, placeEnd, play, removeSelected, removeTrack,
-  S, seek, select, selectAll, selected, setRange, setUi, setZoom, showLyric, splitAt, splitAtPlayhead, syncToLyrics, timelineView, toast, toFrame, toggleEnabled, toggleLink, toggleMarker, trackLabel, trimGroup, useStore, zoomToFit,
+  S, seek, select, selectAll, selected, selectTrack, setRange, setUi, setZoom, showLyric, splitAt, splitAtPlayhead, syncToLyrics, timelineView, toast, toFrame, toggleEnabled, toggleLink, toggleMarker, trackLabel, trimGroup, useStore, zoomToFit,
 } from '../store.ts';
 import type { AudioClip, Clip, Track } from '../types.ts';
 import Icon from './Icon.tsx';
@@ -258,9 +258,12 @@ const Timeline = ({ pick }: { pick: (accept: string, overlay?: boolean) => void 
           {p.end && <div id="after" style={{ left: HEAD + p.end * pps }}><i onPointerDown={dragEnd} /></div>}
           {p.tracks.map((t, i) => (
             <div key={t.id} className={`track ${t.kind} ${t.muted ? 'off' : ''} ${t.locked ? 'locked' : ''} ${t.kind === 'audio' && p.tracks[i - 1]?.kind === 'visual' ? 'split' : ''}`}>
-              <div className="th" onContextMenu={e => laneMenu(e, t)}>
-                <b>{trackLabel(t)}</b>
-                <input type="text" aria-label={`${trackLabel(t)} name`} value={t.name} onChange={e => { t.name = e.target.value; emit(); }} onBlur={commit} />
+              <div className="th" title="Select everything on this track. Hold Shift or Command to add it to the selection." onContextMenu={e => laneMenu(e, t)}
+                onClick={e => { const el = e.target as HTMLElement; if (!el.closest('button:not(.all), input[type=range]') && el !== document.activeElement || el.closest('.all')) selectTrack(t, e.shiftKey || e.metaKey || e.ctrlKey); }}>
+                <button className="ghost all" aria-label={`Select everything on ${trackLabel(t)}`}><b>{trackLabel(t)}</b></button>
+                <input type="text" aria-label={`${trackLabel(t)} name`} title="Double-click to rename" value={t.name}
+                  onMouseDown={e => { if (e.target !== document.activeElement) { e.preventDefault(); (document.activeElement as HTMLElement | null)?.blur(); } }} onDoubleClick={e => { e.currentTarget.focus(); e.currentTarget.select(); }} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                  onChange={e => { t.name = e.target.value; emit(); }} onBlur={commit} />
                 <button className={t.locked ? 'ghost on' : 'ghost'} aria-pressed={t.locked} title={t.locked ? 'Unlock track' : 'Lock track'} onClick={toggle(t, 'locked')}><Icon n={t.locked ? 'lock' : 'unlock'} /></button>
                 {t.kind === 'audio' ? <>
                   <button className={t.solo ? 'ghost ms solo' : 'ghost ms'} aria-pressed={t.solo} title="Solo" onClick={toggle(t, 'solo')}>S</button>
