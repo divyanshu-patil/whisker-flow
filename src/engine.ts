@@ -634,9 +634,12 @@ export const sourceTime = (c: Clip, t: number, fps: number, tail = 0) => c.offse
 
 /* ---------- frame ---------- */
 
+// Pictures and text that can be on screen. A transparent project shows only its text.
+export const isShown = (p: Project, c: Clip): c is TextClip | ImageClip => !c.off && (c.type === 'text' || (c.type === 'image' && !p.bg?.none));
+
 // The clip that takes over from each clip through a transition, by the id of the one leaving.
 export function leaving(p: Project) {
-  const next = new Map<string, TextClip | ImageClip>(), pics = p.clips.filter((c): c is TextClip | ImageClip => c.type !== 'audio' && !c.off);
+  const next = new Map<string, TextClip | ImageClip>(), pics = p.clips.filter(c => isShown(p, c));
   for (const c of pics) {
     const o = c.trans.type !== 'none' && pics.find(o => o.track === c.track && o !== c && Math.abs(o.start + o.dur - c.start) < 2e-3);
     if (o) next.set(o.id, c);
@@ -773,14 +776,14 @@ export const isActive = (c: Clip, t: number) => t >= c.start && t < c.start + c.
 
 // Visible clips at time t, bottom layer first. tracks[0] is the top layer. A clip leaving through a transition is still there.
 export const stack = (p: Project, t: number, next = leaving(p)) => p.tracks.filter(k => k.kind === 'visual' && !k.muted).reverse()
-  .flatMap(k => p.clips.filter((c): c is TextClip | ImageClip => c.type !== 'audio' && !c.off && c.track === k.id && t >= c.start && t < c.start + c.dur + tailOf(next.get(c.id))).sort((a, b) => a.start - b.start));
+  .flatMap(k => p.clips.filter((c): c is TextClip | ImageClip => isShown(p, c) && c.track === k.id && t >= c.start && t < c.start + c.dur + tailOf(next.get(c.id))).sort((a, b) => a.start - b.start));
 
 export function render(ctx: Ctx, p: Project, t: number, assets: Assets, frames?: Frames) {
   const { width: W, height: H } = ctx.canvas, { c1, c2, angle } = p.bg;
   const r = (angle - 90) * Math.PI / 180, L = (Math.abs(W * Math.cos(r)) + Math.abs(H * Math.sin(r))) / 2;
   const g = ctx.createLinearGradient(W / 2 - Math.cos(r) * L, H / 2 - Math.sin(r) * L, W / 2 + Math.cos(r) * L, H / 2 + Math.sin(r) * L);
   g.addColorStop(0, c1); g.addColorStop(1, c2);
-  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  if (p.bg.none) ctx.clearRect(0, 0, W, H); else { ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
   const next = leaving(p), beat = beatPulse(p, assets), u = Math.min(W, H) / 1080;
   const pose = (c: VisualClip, q: number) => TRANS[c.trans.type][1](clamp(q / transDur(c)), W / u, H / u);
   for (const c of stack(p, t, next)) {
@@ -792,7 +795,7 @@ export function render(ctx: Ctx, p: Project, t: number, assets: Assets, frames?:
       into: arrives ? s => pose(arrives, s)[1] : undefined, out: n && leave, tail: tailOf(n), solid: !!n && covered && c.type === 'image' && c.blend === 'source-over' && valueAt(c, 'opacity', t - c.start) === 1 && pose(n, t - c.start - c.dur)[0].a === undefined && t >= c.start + c.dur, beat: s => beat(c.start + s), widest: c.type === 'text' && c.lyric && c.box.same ? () => lyricBox(ctx, p.clips) : undefined,
     }, c.type === 'image' ? assets.get(c.asset) : undefined, frames);
     const q = arrives ? (t - c.start) / transDur(arrives) : 1, veil = arrives && VEIL[arrives.trans.type];
-    if (veil && q < 1) { ctx.save(); ctx.globalAlpha = 1 - Math.abs(2 * q - 1); ctx.fillStyle = veil; ctx.fillRect(0, 0, W, H); ctx.restore(); }
+    if (veil && q < 1) { ctx.save(); ctx.globalCompositeOperation = 'source-atop'; /* on a transparent frame only the text flashes */ ctx.globalAlpha = 1 - Math.abs(2 * q - 1); ctx.fillStyle = veil; ctx.fillRect(0, 0, W, H); ctx.restore(); }
   }
 }
 

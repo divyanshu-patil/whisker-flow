@@ -43,19 +43,20 @@ export async function exportVideo(p: Project, assets: Assets, o: RenderSettings,
   await ensureFonts(p.clips);
   signal.throwIfAborted();
 
-  const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext('2d', { alpha: false })!;
+  const clear = !!p.bg.none, canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext('2d', { alpha: clear })!;
   const bitrate = bitrateOf(p, o), frames = new VideoFrames(Infinity);
-  const codec = await mb.getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9'], { width: w, height: h, bitrate });
+  const codec = await mb.getFirstEncodableVideoCodec(clear ? ['vp9', 'vp8'] : ['avc', 'hevc', 'vp9'], // MP4 has no transparency
+    { width: w, height: h, bitrate });
   if (!codec) throw new Error('This computer cannot encode video at that size. Try a lower resolution.');
-  const target = new mb.BufferTarget(), out = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: 'in-memory' }), target });
-  const video = new mb.CanvasSource(canvas, { codec, bitrate, keyFrameInterval: 2 });
+  const target = new mb.BufferTarget(), out = new mb.Output({ format: clear ? new mb.WebMOutputFormat() : new mb.Mp4OutputFormat({ fastStart: 'in-memory' }), target });
+  const video = new mb.CanvasSource(canvas, { codec, bitrate, keyFrameInterval: 2, alpha: clear ? 'keep' : 'discard' });
   out.addVideoTrack(video, { frameRate: o.fps });
 
   const mix = new OfflineAudioContext(2, Math.ceil((to - from) * 48000), 48000);
   let sound = async () => {};
   if (o.audio && scheduleAudio(mix, mix.destination, p, assets, from).count) {
     const mixed = await mix.startRendering();
-    const audioCodec = await mb.getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: 2, sampleRate: 48000, bitrate: 192000 });
+    const audioCodec = await mb.getFirstEncodableAudioCodec(clear ? ['opus'] : ['aac', 'opus'], { numberOfChannels: 2, sampleRate: 48000, bitrate: 192000 });
     if (!audioCodec) throw new Error('This browser cannot encode audio. Turn off Export audio to render without sound.');
     const config = { codec: audioCodec, bitrate: 192000 }, lead = Math.min(mixed.length - 1, await leadIn(mb, config));
     const rest = new AudioBuffer({ length: mixed.length - lead, numberOfChannels: 2, sampleRate: 48000 });
@@ -81,5 +82,5 @@ export async function exportVideo(p: Project, assets: Assets, o: RenderSettings,
     }
     video.close(); await audioDone; await out.finalize();
   } catch (e) { await out.cancel().catch(() => {}); throw e; } finally { frames.dispose(); }
-  return new Blob([target.buffer!], { type: 'video/mp4' });
+  return new Blob([target.buffer!], { type: clear ? 'video/webm' : 'video/mp4' });
 }

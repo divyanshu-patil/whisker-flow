@@ -27,9 +27,11 @@ const TimelinePanel = ({ p }: { p: Project }) => (
       <div className="f"><span>Arrange all</span><div className="row wide"><button onClick={() => applyLayout('stack')}>Stacked</button><button onClick={() => applyLayout('side')}>Side by side</button></div></div>
     </Section>
     <Section title="Background">
+      <Check label="Transparent, text only" value={!!p.bg.none} set={v => editOne(() => (p.bg.none = v))} />
+      {p.bg.none ? <p className="hint">Pictures and videos are hidden, not removed. Renders as a WebM file with a see-through background.</p> : <>
       <Color label="From" value={p.bg.c1} set={v => editOne(() => (p.bg.c1 = v))} />
       <Color label="To" value={p.bg.c2} set={v => editOne(() => (p.bg.c2 = v))} />
-      <Num label="Angle" value={p.bg.angle} def={180} min={0} max={360} set={v => editOne(() => (p.bg.angle = v))} />
+      <Num label="Angle" value={p.bg.angle} def={180} min={0} max={360} set={v => editOne(() => (p.bg.angle = v))} /></>}
     </Section>
     <p className="hint pad">Select a clip to see its settings.</p>
   </>

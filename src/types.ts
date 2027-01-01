@@ -76,7 +76,7 @@ export interface Track { id: string; name: string; kind: TrackKind; muted: boole
 
 export interface Project {
   v: 1; name: string; w: number; h: number; fps: number;
-  bg: { c1: string; c2: string; angle: number };
+  bg: { c1: string; c2: string; angle: number; none?: boolean }; // none: transparent, and only text is shown
   range: [number, number] | null; markers: number[];
   end?: number; // where the video ends, if marked by hand. Otherwise it ends with the last clip
   media: string[]; // asset ids in the media pool

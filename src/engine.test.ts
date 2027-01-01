@@ -76,6 +76,8 @@ assert.deepEqual([valueAt(held, 'x', 0.9), valueAt(held, 'x', 1.25)], [0, 1.25])
 const A = newClip('image', { track: 'V', start: 0, dur: 2 }), B = newClip('image', { track: 'V', start: 2, dur: 2, trans: { type: 'dissolve', dur: 0.5 } }), C = newClip('image', { track: 'V', start: 5, dur: 1, trans: { type: 'push', dur: 0.5 } });
 const reelOf = { tracks: [{ id: 'V', kind: 'visual' }], clips: [A, B, C] } as unknown as Project, on = (t: number) => stack(reelOf, t).map(c => [A, B, C].indexOf(c as typeof A)).join();
 assert.deepEqual([on(1.9), on(2.2), on(2.6), on(5.1)], ['0', '0,1', '1', '2']); assert.equal(leaving(reelOf).size, 1);
+const lyric = newClip('text', { track: 'V', start: 0, dur: 5 }), clear = { tracks: reelOf.tracks, clips: [A, lyric, B], bg: { none: true } } as unknown as Project;
+assert.deepEqual(stack(clear, 2.2), [lyric]); assert.equal(leaving(clear).size, 0); // a transparent project shows only its text
 assert.equal(splitClip(B, 3)!.trans.type, 'none'); // cutting a clip does not repeat its transition
 
 // cropping: what stays visible stays put, whatever the rotation or flip

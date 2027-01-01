@@ -48,7 +48,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
 
   const paint = () => {
     queued.current = 0;
-    const cv = view.current, ctx = cv?.getContext('2d', { alpha: false });
+    const cv = view.current, ctx = cv?.getContext('2d');
     if (!cv || !ctx || !box.current) return;
     frames.load(S.project, S.time, S.assets, S.project.fps, S.playing ? 1 : 0).catch(console.error);
     const cut = cropping(), pic = cut && pictureOf(cut), full = cut && pic ? uncropped(cut, pic, S.project, S.time - cut.start) : null;
@@ -181,7 +181,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
         <div id="frame" style={{ width: size[0], height: size[1] }} onPointerDown={down} onDoubleClick={twice}
           onDragOver={e => { if (e.dataTransfer.types.includes(ASSET_TYPE)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
           onDrop={e => { const id = e.dataTransfer.getData(ASSET_TYPE), r = e.currentTarget.getBoundingClientRect(); if (id) { e.preventDefault(); addOverlay(id, { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }); } }}>
-          <canvas ref={view} role="img" aria-label="Video preview" width={Math.round(size[0] * k)} height={Math.round(size[1] * k)} />
+          <canvas ref={view} className={p.bg.none ? 'clear' : ''} role="img" aria-label="Video preview" width={Math.round(size[0] * k)} height={Math.round(size[1] * k)} />
           {S.safe && (
             <div id="safe" aria-hidden="true" style={{ '--top': `${SAFE.top * 100}%`, '--bottom': `${SAFE.bottom * 100}%`, '--side': `${SAFE.side * 100}%`, '--rail': `${SAFE.rail * 100}%`, '--railtop': `${SAFE.railTop * 100}%` } as CSSProperties}>
               <i className="t">Name and audio</i><i className="b">Caption</i><i className="r">Buttons</i><i className="sl" /><i className="sr" />

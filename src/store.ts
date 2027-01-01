@@ -1078,14 +1078,14 @@ export async function saveCover() {
   } catch (e) { console.error(e); toast('The cover could not be saved.'); }
 }
 export async function startRender(o: RenderSettings, name: string) {
-  const job: RenderJob = { id: uid(), name: `${name}.mp4`, progress: 0, status: 'rendering', note: '', abort: new AbortController() };
+  const job: RenderJob = { id: uid(), name: `${name}.${S.project.bg.none ? 'webm' : 'mp4'}`, progress: 0, status: 'rendering', note: '', abort: new AbortController() };
   S.jobs.unshift(job); pause(); emit();
   const { signal } = job.abort, t0 = performance.now();
   const cancelled = new Promise<never>((_, no) => signal.addEventListener('abort', () => no(signal.reason)));
   try {
     const blob = await Promise.race([cancelled, exportVideo(structuredClone(S.project), new Map(S.assets), o, signal, v => { job.progress = v; emit(); })]);
     download(blob, job.name);
-    job.file = new File([blob], job.name, { type: 'video/mp4' });
+    job.file = new File([blob], job.name, { type: blob.type });
     job.status = 'done'; job.progress = 1; job.note = `${(blob.size / 1e6).toFixed(1)} MB in ${((performance.now() - t0) / 1000).toFixed(1)} s. Saved to your downloads.`;
   } catch (e) {
     job.status = signal.aborted ? 'cancelled' : 'failed';
