@@ -50,6 +50,7 @@ export interface ImageClip extends VisualClip {
   cut?: { from: string; auto: boolean; points: CutPoint[] }; // its asset is a cutout of the picture `from`
   again?: boolean; // put here by Sync to lyrics because there were too few pictures; the next sync replaces it
   type: 'image'; asset: string; // a picture or a video
+  sx: number; sy: number; // stretched width and height
   below?: boolean; // adjustment clip: its picture is everything on the layers under it
   backdrop: boolean; // fill the frame behind it with a blurred copy
   mask: { type: MaskName; size: number; x: number; y: number; turn: number; soft: number; flip: boolean };

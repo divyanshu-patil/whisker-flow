@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
+import { parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, resizeBox, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
 import { formatTimecode, parseTimecode } from './timecode.ts';
 import type { Clip, Project } from './types.ts';
 
@@ -91,6 +91,14 @@ const was = [spot(cr, 0.5, 0.5), spot(cr, 0.3, 0.2)]; recrop(cr, photo, { w: 108
 assert.deepEqual(dragCrop(none, 'se', -30, -20), { l: 0, r: 30, t: 0, b: 20 });
 assert.deepEqual(dragCrop({ l: 20, r: 20, t: 0, b: 0 }, 'move', 50, 9), { l: 40, r: 0, t: 0, b: 0 }); // stops at the edge
 for (const h of ['', 'n', 'e', 's', 'w', 'nw', 'ne', 'sw', 'se']) for (const d of [-70, -5, 5, 70]) { const q = dragCrop({ l: 20, r: 30, t: 10, b: 15 }, h, d, d / 2, 0.75), w = 100 - q.l - q.r, hh = 100 - q.t - q.b; near(w / hh, 0.75); assert.ok(Math.min(q.l, q.r, q.t, q.b) > -1e-9 && w > 0, `${h} ${d}`); }
+
+// resizing: the opposite side stays put unless it grows around its middle, and edges jump to lines
+const rb = { x: 100, y: 100, w: 80, h: 40, r: 0 }, rz = (h: string, dx: number, dy: number, o: object = {}, b = rb) => { const q = resizeBox(b, h, dx, dy, { keep: false, middle: false, min: 0.1, near: 5, ...o }); return [q.x, q.y, q.kx, q.ky].map(v => +v.toFixed(4)); };
+assert.deepEqual(rz('se', 80, 40, { keep: true }), [140, 120, 2, 2]); assert.deepEqual(rz('nw', 40, 20, { keep: true }), [120, 110, 0.5, 0.5]);
+assert.deepEqual(rz('se', 40, 40, { keep: true, middle: true }), [100, 100, 2.2, 2.2]); assert.deepEqual(rz('se', 40, 0), [120, 100, 1.5, 1]); assert.deepEqual(rz('e', 40, 99), [120, 100, 1.5, 1]);
+assert.deepEqual(rz('e', 0, 40, {}, { ...rb, r: 90 }), [100, 120, 1.5, 1]); // along its own side when turned
+assert.deepEqual(rz('e', 57, 0, { lines: [[200], []] }), [130, 100, 1.75, 1]); assert.deepEqual(rz('e', 50, 0, { lines: [[200], []] }), [125, 100, 1.625, 1]);
+assert.deepEqual(rz('se', 58, 29, { keep: true, lines: [[200], [300]] }), [130, 115, 1.75, 1.75]); assert.deepEqual(rz('e', -500, 0), [64, 100, 0.1, 1]);
 
 // animations: settled at the end, and a preset turned into a custom one starts from the same place
 for (const type of ['maskUp', 'slam', 'skew', 'glitch'] as const) { assert.deepEqual(motionPose({ type, dur: 1 }, 1, 1), {}); const a = motionPose({ type, dur: 1 }, 0, 1), b = motionPose(toOwn({ type, dur: 1 }, 1), 0, 1); for (const k of ['x', 'h', 's', 'a'] as const) near(b[k] ?? 0, a[k] ?? (k === 's' || k === 'a' ? 1 : 0)); }

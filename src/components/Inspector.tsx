@@ -376,12 +376,13 @@ const TransformPanel = ({ c, p }: { c: TextClip | ImageClip; p: Project }) => {
     && <Num label={label} min={0} max={95} unit="%" value={c.crop[side]} def={0} set={v => setCrop(c, { ...c.crop, [side]: Math.min(v, 95 - c.crop[opposite]) })} />;
   return (
     <>
-      <Section title="Transform" reset={() => { for (const k of ['x', 'y', 'size', 'rot'] as const) { editOne(() => { delete c.keys[k]; }); edit(c, k, DEFAULTS[c.type][k]); } if (c.type === 'text') for (const k of ['sx', 'sy', 'skew', 'px', 'py'] as const) edit(c, k, DEFAULTS.text[k]); if (c.type === 'image' && !isPicture(c)) fitFrame(c, 'fill'); }}>
+      <Section title="Transform" reset={() => { for (const k of ['x', 'y', 'size', 'rot'] as const) { editOne(() => { delete c.keys[k]; }); edit(c, k, DEFAULTS[c.type][k]); } if (c.type === 'text') for (const k of ['sx', 'sy', 'skew', 'px', 'py'] as const) edit(c, k, DEFAULTS.text[k]); if (c.type === 'image') for (const k of ['sx', 'sy'] as const) edit(c, k, 1); if (c.type === 'image' && !isPicture(c)) fitFrame(c, 'fill'); }}>
         <Num label={c.type === 'text' ? 'Size' : 'Zoom'} min={20} max={c.type === 'text' ? 600 : isPicture(c) ? 2500 : 6000} {...anim('size')} />
         <Num label="Position X" min={-p.w} max={p.w} {...anim('x', v => (v - 0.5) * p.w, v => v / p.w + 0.5)} />
         <Num label="Position Y" min={-p.h} max={p.h} {...anim('y', v => (0.5 - v) * p.h, v => 0.5 - v / p.h)} />
         <Num label="Rotation" min={-360} max={360} unit="°" {...anim('rot')} />
         {c.type === 'text' && <ShapeFields c={c} q={c} em={c.size} set={(k, v) => edit(c, k, v)} pivot={to => setPivot(c, to)} />}
+        {c.type === 'image' && <><Num label="Width" min={5} max={400} unit="%" {...b.num('sx', ...pct)} /><Num label="Height" min={5} max={400} unit="%" {...b.num('sy', ...pct)} /></>}
         {c.type === 'image' && <div className="f"><span>Frame</span><div className="row wide"><button onClick={() => fitFrame(c, 'fill')} title="Cover the whole frame, cutting off what does not fit">Fill</button><button onClick={() => fitFrame(c, 'fit')} title="Show the whole picture">Fit</button></div></div>}
         {c.type === 'image' && !c.below && <Choice label="Place" value="" options={[['', 'Choose a place'], ...Object.keys(PLACES).map((k): [string, string] => [k, k])]} set={k => { if (k) placeIn(c, k); }} />}
         {c.type === 'image' && <div className="f"><span>Crop</span><div className="row wide"><button onClick={toggleCrop}>Crop with the mouse</button></div></div>}

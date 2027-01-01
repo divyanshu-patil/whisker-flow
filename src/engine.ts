@@ -159,7 +159,7 @@ export function newClip<T extends Clip['type']>(type: T, props: Partial<ClipOf<T
   const base = { id: uid(), type, track: '', start: 0, dur: 2, offset: 0, speed: 1, keys: {}, off: false };
   const own = {
     image: () => ({ ...visual(), in: { type: 'none' as const, dur: 0.15 }, mblur: 0, asset: '', // pictures stay as they are until an effect is chosen
-      backdrop: false, mask: { type: 'none' as const, size: 80, x: 0, y: 0, turn: 0, soft: 0, flip: false }, key: { on: false, color: '#00c800', range: 35, soft: 20 }, size: 640, flip: false, radius: 0, crop: { l: 0, t: 0, r: 0, b: 0 },
+      backdrop: false, mask: { type: 'none' as const, size: 80, x: 0, y: 0, turn: 0, soft: 0, flip: false }, key: { on: false, color: '#00c800', range: 35, soft: 20 }, size: 640, sx: 1, sy: 1, flip: false, radius: 0, crop: { l: 0, t: 0, r: 0, b: 0 },
       fx: { brightness: 100, contrast: 100, saturate: 100, hue: 0, grayscale: 0, sepia: 0 } }),
     text: () => ({ ...visual(), out: { type: 'puff' as const, dur: 0.2 }, lyric: false, size: 170, font: 'Italianno', weight: 400, italic: false, color: '#121318', accent: '#ff2e4d', gradient: false, color2: '#ff2e4d', caps: 'none', box: { a: 0, color: '#ffffff', pad: 28, radius: 24, same: false },
       align: 'center', spacing: 0, leading: 0.95, wrap: 0.86, sx: 1, sy: 1, skew: 0, px: 0, py: 0,
@@ -431,9 +431,9 @@ export const linear = (r: number, { sx = 1, sy = 1, skew = 0 }: Partial<Shape>, 
 };
 export const undoLinear = (l: Linear): Linear => { const [a, b] = l(1, 0), [c, d] = l(0, 1), det = a * d - b * c || 1e-6; return (x, y) => [(d * x - c * y) / det, (a * y - b * x) / det]; };
 // From a point in a clip, measured from its middle, to the canvas.
-const NO_SHAPE: Shape = { sx: 1, sy: 1, skew: 0, px: 0, py: 0 };
+const shapeOf = (c: TextClip | ImageClip): Shape => (c.type === 'text' ? c : { sx: c.sx, sy: c.sy, skew: 0, px: 0, py: 0 });
 function onCanvas(c: TextClip | ImageClip, t: number, W: number, H: number): Linear {
-  const q = c.type === 'text' ? c : NO_SHAPE, em = c.size * Math.min(W, H) / 1080, l = linear(valueAt(c, 'rot', t), q, valueAt(c, 'size', t) / c.size), X = valueAt(c, 'x', t) * W, Y = valueAt(c, 'y', t) * H;
+  const q = shapeOf(c), em = c.size * Math.min(W, H) / 1080, l = linear(valueAt(c, 'rot', t), q, valueAt(c, 'size', t) / c.size), X = valueAt(c, 'x', t) * W, Y = valueAt(c, 'y', t) * H;
   return (x, y) => { const [a, b] = l(x - q.px * em, y - q.py * em); return [X + a, Y + b]; };
 }
 const reshaped = (w: Word) => !!(w.x || w.y || w.r || w.skew || w.px || w.py || (w.sx ?? 1) !== 1 || (w.sy ?? 1) !== 1);
@@ -607,7 +607,7 @@ export function frameSize(asset: { w: number; h: number }, crop: ImageClip['crop
 export function recrop(c: ImageClip, pic: { w: number; h: number }, p: Pick<Project, 'w' | 'h'>, crop: ImageClip['crop'], t: number) {
   const long = (k: ImageClip['crop']) => Math.max(pic.w * (100 - k.l - k.r), pic.h * (100 - k.t - k.b)) / 100, u = Math.min(p.w, p.h) / 1080;
   const old = c.crop, scale = valueAt(c, 'size', t) / long(old) * u, grown = long(crop) / long(old), r = valueAt(c, 'rot', t) * Math.PI / 180;
-  const dx = (crop.l - crop.r - old.l + old.r) / 200 * pic.w * scale * (c.flip ? -1 : 1), dy = (crop.t - crop.b - old.t + old.b) / 200 * pic.h * scale;
+  const dx = (crop.l - crop.r - old.l + old.r) / 200 * pic.w * scale * c.sx * (c.flip ? -1 : 1), dy = (crop.t - crop.b - old.t + old.b) / 200 * pic.h * scale * c.sy;
   const by = { x: (dx * Math.cos(r) - dy * Math.sin(r)) / p.w, y: (dx * Math.sin(r) + dy * Math.cos(r)) / p.h };
   for (const k of ['x', 'y'] as const) { c[k] += by[k]; c.keys[k]?.forEach(q => (q.v += by[k])); }
   c.size *= grown; c.keys.size?.forEach(q => (q.v *= grown));
@@ -626,6 +626,27 @@ export function dragCrop(c: ImageClip['crop'], handle: string, dx: number, dy: n
   const w0 = 100 - l - r, h0 = 100 - t - b, want = has('e') || has('w') ? (has('n') || has('s') ? Math.max(w0, h0 * shape) : w0) : handle ? h0 * shape : Math.max(w0, h0 * shape);
   const w = Math.min(want, roomX, roomY * shape), h = w / shape, left = has('w') ? 100 - r - w : has('e') ? l : cx - w / 2, top = has('n') ? 100 - b - h : has('s') ? t : cy - h / 2;
   return { l: left, r: 100 - left - w, t: top, b: 100 - top - h };
+}
+
+// A box after dragging one of its handles (n, s, e, w or two of them) by dx, dy. kx, ky: how much wider and higher it became.
+// keep: in proportion. middle: around its middle, otherwise the opposite side stays where it is.
+// lines: places on x and y that an edge jumps to from `near` away. Only for boxes that are not turned.
+export function resizeBox(b: { x: number; y: number; w: number; h: number; r: number }, handle: string, dx: number, dy: number, o: { keep: boolean; middle: boolean; min: number; lines?: [number[], number[]]; near?: number }) {
+  const side = [handle.includes('e') ? 1 : handle.includes('w') ? -1 : 0, handle.includes('s') ? 1 : handle.includes('n') ? -1 : 0], size = [b.w, b.h], at = [b.x, b.y];
+  const r = b.r * Math.PI / 180, cos = Math.cos(r), sin = Math.sin(r), by = [dx * cos + dy * sin, dy * cos - dx * sin], reach = o.middle ? 0.5 : 1; // reach: from the point that stays to the edge that moves
+  let k = [0, 1].map(i => 1 + side[i] * by[i] / (reach * size[i]));
+  if (o.keep) k.fill(side[0] && side[1] ? (k[0] * b.w ** 2 + k[1] * b.h ** 2) / (b.w ** 2 + b.h ** 2) : side[0] ? k[0] : k[1]);
+  const snap: (number | null)[] = [null, null];
+  if (o.lines && !(b.r % 360)) {
+    const hits = [0, 1].flatMap(i => (side[i] ? o.lines![i].map(line => {
+      const from = at[i] - side[i] * size[i] * (reach - 0.5), to = (line - from) / (side[i] * reach * size[i]);
+      return { i, line, to, off: Math.abs(to - k[i]) * reach * size[i] };
+    }) : [])).filter(q => q.off < (o.near ?? 0) && q.to >= o.min).sort((p, q) => p.off - q.off);
+    for (const q of hits) if (o.keep ? snap.every(v => v === null) : snap[q.i] === null) { snap[q.i] = q.line; if (o.keep) k.fill(q.to); else k[q.i] = q.to; }
+  }
+  k = k.map(v => Math.max(v, o.min));
+  const [mx, my] = [0, 1].map(i => (o.middle ? 0 : side[i] * size[i] * (k[i] - 1) / 2));
+  return { x: b.x + mx * cos - my * sin, y: b.y + mx * sin + my * cos, kx: k[0], ky: k[1], snap };
 }
 
 // Place in a video file to show at project time t. Aims a little way into the output frame, so rounding never picks
@@ -695,7 +716,7 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
   const paint = (g: Ctx, t: number, st: ReturnType<typeof state>) => {
     const { p, units } = st, b = c.type === 'image' ? bake(still, c, t * c.speed + c.offset, frame, fx, time) : null, k = c.size * u / Math.max(b?.w ?? 1, b?.h ?? 1);
     const [bw, bh] = c.type === 'text' ? [text!.full.w + text!.px * 0.5, text!.full.h + text!.px * 0.3] : b ? [b.w * k, b.h * k] : [0, 0]; // room for swashes around text
-    const own = c.type === 'text' ? c : NO_SHAPE, em = c.size * u, turn = (deg: number, s: number, sx: number, sy: number, skew: number) => { g.rotate(deg * Math.PI / 180); g.transform(s * sx, 0, Math.tan(skew * Math.PI / 180) * s, s * sy, 0, 0); };
+    const own = shapeOf(c), em = c.size * u, turn = (deg: number, s: number, sx: number, sy: number, skew: number) => { g.rotate(deg * Math.PI / 180); g.transform(s * sx, 0, Math.tan(skew * Math.PI / 180) * s, s * sy, 0, 0); };
     g.save();
     if (p.sweep < 1) { g.beginPath(); g.rect(0, 0, W * p.sweep, H); g.clip(); }
     if (p.iris < 1) { g.beginPath(); g.arc(W / 2, H / 2, p.iris * Math.hypot(W, H) / 2, 0, 7); g.clip(); }
@@ -882,7 +903,7 @@ export function bounds(ctx: Ctx, c: TextClip | ImageClip, time: number, assets: 
     if (!a || a.type === 'audio') return null;
     [w, h] = imageSize(a, c).map(v => v * u);
   }
-  const s = valueAt(c, 'size', t) / c.size, q = c.type === 'text' ? c : NO_SHAPE, [x, y] = onCanvas(c, t, W, H)(0, 0);
+  const s = valueAt(c, 'size', t) / c.size, q = shapeOf(c), [x, y] = onCanvas(c, t, W, H)(0, 0);
   // full: its size before scaling. skew: as CSS wants it, applied after the height
   return { x, y, w: w * s * Math.abs(q.sx), h: h * s * Math.abs(q.sy), r: valueAt(c, 'rot', t), skew: Math.atan(Math.tan(q.skew * Math.PI / 180) / (q.sy || 1)) * 180 / Math.PI, full: { w, h } };
 }

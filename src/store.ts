@@ -453,7 +453,7 @@ export function toggleCrop() {
 }
 export function setCropShape(c: ImageClip, shape: number) {
   const a = pictureOf(c); S.cropShape = shape;
-  if (a && shape) setCrop(c, dragCrop(c.crop, '', 0, 0, shape * a.h / a.w)); else emit();
+  if (a && shape) setCrop(c, dragCrop(c.crop, '', 0, 0, shape * a.h * c.sy / (a.w * c.sx))); else emit();
 }
 // Parts of the frame a picture can fill, as shares of it: left, top, width, height.
 export const PLACES: Record<string, [x: number, y: number, w: number, h: number]> = {
@@ -463,7 +463,7 @@ export const PLACES: Record<string, [x: number, y: number, w: number, h: number]
 export function placeIn(c: ImageClip, name: string) {
   const a = pictureOf(c), { w: W, h: H } = S.project, u = Math.min(W, H) / 1080, [x, y, w, h] = PLACES[name];
   if (!a) return;
-  delete c.keys.size; delete c.keys.x; delete c.keys.y; c.rot = 0; delete c.keys.rot;
+  delete c.keys.size; delete c.keys.x; delete c.keys.y; c.rot = 0; delete c.keys.rot; c.sx = c.sy = 1;
   if (h) { const k = (w * W) / (h * H) / (a.w / a.h), cx = k < 1 ? (1 - k) * 50 : 0, cy = k > 1 ? (1 - 1 / k) * 50 : 0; Object.assign(c, { crop: { l: cx, r: cx, t: cy, b: cy }, x: x + w / 2, y: y + h / 2, size: Math.ceil(Math.max(w * W, h * H) / u) + 1 }); }
   else {
     const k = Math.min(w * W / a.w, 0.36 * H / a.h), pw = a.w * k / W, ph = a.h * k / H;
@@ -483,7 +483,7 @@ export function fitFrame(c: ImageClip, mode: 'fill' | 'fit') {
   const a = pictureOf(c);
   if (!a) return;
   delete c.keys.size; delete c.keys.x; delete c.keys.y;
-  Object.assign(c, { x: 0.5, y: 0.5, size: frameSize(a, c.crop, S.project, mode) }); commit();
+  Object.assign(c, { x: 0.5, y: 0.5, size: frameSize(a, c.crop, S.project, mode), sx: 1, sy: 1 }); commit();
 }
 
 export function addTitle() {
