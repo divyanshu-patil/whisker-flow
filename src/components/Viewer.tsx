@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { bounds, clamp, clipText, dragCrop, isActive, linear, newClip, projectEnd, recrop, render, resizeBox, SAFE, stack, undoLinear, valueAt, wordBoxes } from '../engine.ts';
 import { ensureFonts } from '../fonts.ts';
 import { formatTimecode } from '../timecode.ts';
-import { addOverlay, commit, edit, isLocked, jumpEdit, onTick, pause, pictureOf, seek, select, selected, setCrop, setCropShape, setPivot, setWordPivot, setUi, showLyric, shuttle, targets, tapEnd, tapHit, toast, toggleCrop, toggleFull, S, toggleMute, togglePlay, useStore } from '../store.ts';
+import { addOverlay, commit, edit, fitView, isLocked, jumpEdit, onTick, pause, pictureOf, seek, select, selected, setCrop, setCropShape, setPivot, setWordPivot, setUi, showLyric, shuttle, targets, tapEnd, tapHit, toast, zoomView, toggleCrop, toggleFull, S, toggleMute, togglePlay, useStore } from '../store.ts';
 import type { ImageClip, TextClip } from '../types.ts';
 import { VideoFrames } from '../video.ts';
 import Icon from './Icon.tsx';
@@ -36,7 +36,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
   useStore();
   const p = S.project;
   const host = useRef<HTMLDivElement>(null), view = useRef<HTMLCanvasElement>(null), box = useRef<HTMLDivElement>(null), cropBox = useRef<HTMLDivElement>(null), words = useRef<HTMLDivElement>(null), pivot = useRef<HTMLDivElement>(null), queued = useRef(0);
-  const [size, setSize] = useState([270, 480]), [guides, setGuides] = useState<(number | null)[]>([null, null]); // where snap lines show, as parts of the frame
+  const [fitted, setSize] = useState([270, 480]), eye = document.fullscreenElement ? { z: 1, x: 0, y: 0 } : S.view, size = fitted.map(v => Math.round(v * eye.z)), [guides, setGuides] = useState<(number | null)[]>([null, null]); // where snap lines show, as parts of the frame
   const current = () => selected().find((c): c is TextClip | ImageClip => c.type !== 'audio' && !c.off && isActive(c, S.time));
 
   const cropping = () => { const c = S.crop && !S.playing && S.page === 'edit' ? current() : undefined; return c?.type === 'image' && c.id === S.crop ? c : undefined; };
@@ -87,6 +87,18 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
     const ro = new ResizeObserver(fit); ro.observe(host.current!);
     return () => ro.disconnect();
   }, [p.w, p.h]);
+
+  // Pinch, or scroll with Command, zooms around the pointer like on the timeline. Scrolling moves a zoomed preview.
+  useEffect(() => {
+    const el = host.current!, wheel = (e: WheelEvent) => {
+      const r = el.getBoundingClientRect(), { view: v } = S;
+      if (document.fullscreenElement) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) { e.preventDefault(); zoomView(Math.exp(-e.deltaY / (e.ctrlKey ? 100 : 200)), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2); }
+      else if (v.z !== 1 || v.x || v.y) { e.preventDefault(); const f = view.current!; setUi({ view: { z: v.z, x: clamp(v.x - e.deltaX, -f.clientWidth / 2, f.clientWidth / 2), y: clamp(v.y - e.deltaY, -f.clientHeight / 2, f.clientHeight / 2) } }); } // never out of sight
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => el.removeEventListener('wheel', wheel);
+  }, []);
 
   const fontKey = JSON.stringify(p.clips.flatMap(c => (c.type === 'text' ? [[c.font, c.weight, c.italic, clipText(c)]] : [])));
   useEffect(() => { ensureFonts(S.project.clips).catch((e: Error) => toast(e.message)).finally(repaint); }, [fontKey]);
@@ -191,7 +203,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
   return (
     <main id="viewer">
       <div id="stage" ref={host}>
-        <div id="frame" style={{ width: size[0], height: size[1] }} onPointerDown={down} onDoubleClick={twice}
+        <div id="frame" style={{ width: size[0], height: size[1], translate: `${eye.x}px ${eye.y}px` }} onPointerDown={down} onDoubleClick={twice}
           onDragOver={e => { if (e.dataTransfer.types.includes(ASSET_TYPE)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
           onDrop={e => { const id = e.dataTransfer.getData(ASSET_TYPE), r = e.currentTarget.getBoundingClientRect(); if (id) { e.preventDefault(); addOverlay(id, { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }); } }}>
           <canvas ref={view} className={p.bg.none ? 'clear' : ''} role="img" aria-label="Video preview" width={Math.round(size[0] * k)} height={Math.round(size[1] * k)} />
@@ -214,6 +226,11 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
             <div id="empty"><b>drop your song here</b><p>Add a lyrics file, videos and images too. You can drop them all at once.</p>
               <button className="main" onClick={() => pick('')}>Import media</button></div>
           )}
+        </div>
+        <div id="zoom" role="group" aria-label="Preview zoom">
+          <button className="ghost" aria-label="Zoom out" title="Zoom out (Option -). You can also pinch, or hold Command and scroll." onClick={() => zoomView(0.8)}>−</button>
+          <button className="ghost" title="Fit the preview (Option 0)" onClick={fitView}>{S.view.z === 1 ? 'Fit' : `${Math.round(S.view.z * 100)}%`}</button>
+          <button className="ghost" aria-label="Zoom in" title="Zoom in (Option +). You can also pinch, or hold Command and scroll." onClick={() => zoomView(1.25)}>+</button>
         </div>
         {cut && (
           <div id="cropbar" role="toolbar" aria-label="Crop">

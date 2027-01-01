@@ -22,6 +22,7 @@ interface State {
   project: Project; assets: Assets; sel: string[]; time: number;
   playing: boolean; rate: number; loop: boolean; muted: boolean;
   tool: 'select' | 'blade'; snap: boolean; safe: boolean; // safe: show what Instagram covers
+  view: { z: number; x: number; y: number }; // preview zoom, 1 fits the panel, and how far it is moved, in screen pixels
   page: 'edit' | 'deliver'; pps: number; // pps: timeline pixels per second
   allLyrics: boolean; allImages: boolean; autoPlace: boolean; retime: boolean; // retime: lyrics and images follow a change of song speed
   tap: TapState | null; menu: { x: number; y: number; items: (MenuItem | null)[] } | null;
@@ -33,7 +34,7 @@ interface State {
   gap: { track: string; from: number; to: number } | null; // empty stretch of a track picked in the timeline
 }
 export const S: State = {
-  id: null, opening: false,
+  id: null, opening: false, view: { z: 1, x: 0, y: 0 },
   project: newProject(), assets: new Map(), sel: [], time: 0, playing: false, rate: 1, loop: false, muted: false,
   tool: 'select', snap: true, safe: false, page: 'edit', pps: 90, allLyrics: true, allImages: false, autoPlace: true, retime: true,
   tap: null, menu: null, jobs: [], toast: '', busy: false,
@@ -47,7 +48,7 @@ const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f
 export const useStore = () => { useSyncExternalStore(subscribe, () => version); return S; };
 export const onTick = (f: () => void) => { ticks.add(f); return () => { ticks.delete(f); }; }; // playhead moved, no React render
 export const setTime = (t: number) => { S.time = Math.max(0, t); ticks.forEach(f => f()); };
-export const setUi = (patch: Partial<Pick<State, 'tool' | 'snap' | 'safe' | 'page' | 'loop' | 'menu' | 'allLyrics' | 'allImages' | 'autoPlace' | 'retime' | 'cut' | 'crop' | 'cropShape' | 'words' | 'pop' | 'gap' | 'left' | 'leftOpen'>>) => { Object.assign(S, patch); emit(); };
+export const setUi = (patch: Partial<Pick<State, 'tool' | 'snap' | 'safe' | 'page' | 'view' | 'loop' | 'menu' | 'allLyrics' | 'allImages' | 'autoPlace' | 'retime' | 'cut' | 'crop' | 'cropShape' | 'words' | 'pop' | 'gap' | 'left' | 'leftOpen'>>) => { Object.assign(S, patch); emit(); };
 
 let toastTimer = 0;
 export function toast(msg: string) {
@@ -370,6 +371,12 @@ export function cutOnBeats(every: number) {
 
 export const timelineView = { width: 800 }; // visible lane width, kept current by the timeline
 export function setZoom(pps: number) { S.pps = clamp(pps, 3, 600); emit(); }
+// Zoom the preview around a point, measured from the middle of its panel.
+export function zoomView(by: number, x = 0, y = 0) {
+  const { view } = S, z = clamp(view.z * by, 0.25, 8), k = z / view.z;
+  setUi({ view: { z, x: x - (x - view.x) * k, y: y - (y - view.y) * k } });
+}
+export const fitView = () => setUi({ view: { z: 1, x: 0, y: 0 } });
 export const zoomToFit = () => setZoom((timelineView.width - 40) / Math.max(1, projectEnd(S.project), contentEnd(S.project)));
 
 /* ---------- tracks ---------- */
@@ -922,7 +929,7 @@ function keepThumb() {
 function leave(save = true) {
   if (S.id && save) { flush(); keepThumb(); }
   clearTimeout(pending); pending = 0; stopAt = null;
-  Object.assign(S, { id: null, opening: false, assets: new Map(), page: 'edit', tap: null, menu: null, cut: null, crop: null, words: null, pop: null, gap: null });
+  Object.assign(S, { id: null, opening: false, view: { z: 1, x: 0, y: 0 }, assets: new Map(), page: 'edit', tap: null, menu: null, cut: null, crop: null, words: null, pop: null, gap: null });
   reset(newProject());
 }
 

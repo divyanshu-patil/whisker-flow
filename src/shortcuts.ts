@@ -1,7 +1,7 @@
 import { projectEnd } from './engine.ts';
 import {
   S, addTitle, addTransition, copySelected, duplicateSelected, flush, jumpEdit, markEnd, moveLayer, nudge, paste, pasteAttributes, pause, removeSelected, saveCopy, seek, select, selectAll, toggleCrop, toggleFull,
-  setRange, setUi, setZoom, shuttle, splitAtPlayhead, tapEnd, tapHit, toggleEnabled, toggleLink, toggleMarker, togglePlay, trimToPlayhead, undo, zoomToFit,
+  setRange, setUi, setZoom, shuttle, splitAtPlayhead, tapEnd, tapHit, toggleEnabled, toggleLink, toggleMarker, togglePlay, trimToPlayhead, undo, fitView, zoomToFit, zoomView,
 } from './store.ts';
 
 interface Shortcut { combos: string[]; label: string; run: () => void }
@@ -63,15 +63,18 @@ export const SHORTCUTS: Record<string, Shortcut[]> = {
     { combos: ['mod+shift+z'], label: 'Redo', run: () => undo(1) },
     { combos: ['mod+s'], label: 'Save copy', run: () => void saveCopy() },
     { combos: ['shift+z'], label: 'Zoom timeline to fit', run: zoomToFit },
-    { combos: ['mod+='], label: 'Zoom in', run: () => setZoom(S.pps * 1.4) },
-    { combos: ['mod+-'], label: 'Zoom out', run: () => setZoom(S.pps / 1.4) },
+    { combos: ['mod+='], label: 'Zoom timeline in', run: () => setZoom(S.pps * 1.4) },
+    { combos: ['mod+-'], label: 'Zoom timeline out', run: () => setZoom(S.pps / 1.4) },
+    { combos: ['alt+='], label: 'Zoom preview in', run: () => zoomView(1.25) },
+    { combos: ['alt+-'], label: 'Zoom preview out', run: () => zoomView(0.8) },
+    { combos: ['alt+0'], label: 'Fit preview', run: fitView },
   ],
 };
 const byCombo = new Map(Object.values(SHORTCUTS).flat().flatMap(s => s.combos.map((c): [string, Shortcut] => [c, s])));
 
 const NAMES: Record<string, string> = { BracketLeft: '[', BracketRight: ']', Comma: ',', Period: '.', Equal: '=', Minus: '-', Backslash: '\\', Slash: '/' };
 // Read the physical key: Option on a Mac turns letters into symbols.
-const keyName = (e: KeyboardEvent) => NAMES[e.code] ?? e.code.replace(/^(Key|Arrow)/, '').toLowerCase();
+const keyName = (e: KeyboardEvent) => NAMES[e.code] ?? e.code.replace(/^(Key|Arrow|Digit)/, '').toLowerCase();
 const isMac = /Mac/.test(navigator.platform);
 export const prettyCombo = (c: string) => c.split('+').map(k => ({ mod: isMac ? '⌘' : 'Ctrl', alt: isMac ? '⌥' : 'Alt', shift: isMac ? '⇧' : 'Shift', backspace: isMac ? '⌫' : 'Backspace', left: '←', right: '→', up: '↑', down: '↓' }[k] ?? (k.length > 1 ? k[0].toUpperCase() + k.slice(1) : k.toUpperCase()))).join(isMac ? ' ' : '+');
 
