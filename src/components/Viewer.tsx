@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react';
-import { bounds, clamp, clipText, dragCrop, isActive, linear, newClip, projectEnd, recrop, render, resizeBox, SAFE, stack, undoLinear, valueAt, wordBoxes } from '../engine.ts';
+import { bounds, clamp, clipText, dragCrop, isActive, linear, newClip, projectEnd, recrop, render, resizeBox, SAFE, stack, textBox, undoLinear, valueAt, wordBoxes } from '../engine.ts';
 import { ensureFonts } from '../fonts.ts';
 import { formatTimecode } from '../timecode.ts';
-import { addOverlay, commit, edit, fitView, isLocked, jumpEdit, onTick, pause, pictureOf, seek, select, selected, setCrop, setCropShape, setPivot, setWordPivot, setUi, showLyric, shuttle, targets, tapEnd, tapHit, toast, zoomView, toggleCrop, toggleFull, S, toggleMute, togglePlay, useStore } from '../store.ts';
+import { addOverlay, commit, edit, fitView, isLocked, jumpEdit, onTick, pause, pictureOf, read, seek, select, selected, setCrop, setCropShape, setPivot, setWordPivot, setUi, showLyric, shuttle, targets, tapEnd, tapHit, toast, zoomView, toggleCrop, toggleFull, S, toggleMute, togglePlay, useStore } from '../store.ts';
 import type { ImageClip, TextClip } from '../types.ts';
 import { VideoFrames } from '../video.ts';
 import Icon from './Icon.tsx';
@@ -54,7 +54,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
     const cut = cropping(), pic = cut && pictureOf(cut), full = cut && pic ? uncropped(cut, pic, S.project, S.time - cut.start) : null;
     render(ctx, full ? { ...S.project, clips: S.project.clips.map(k => (k === cut ? full : k)) } : S.project, S.time, S.assets, frames);
     if (cropBox.current) { const f = full && bounds(ctx, full, S.time, S.assets); cropBox.current.hidden = !f; if (f) cover(cropBox.current, f, cv.clientWidth / cv.width); }
-    const c = S.playing || S.page !== 'edit' || full ? undefined : current(), b = c && bounds(ctx, c, S.time, S.assets, S.project.clips);
+    const c = S.playing || S.page !== 'edit' || full ? undefined : current(), b = c && (c.type === 'text' ? textBox(ctx, c, S.time, S.project.clips) : bounds(ctx, c, S.time, S.assets, S.project.clips));
     let pin = c?.type === 'text' && b ? [valueAt(c, 'x', S.time - c.start) * cv.width, valueAt(c, 'y', S.time - c.start) * cv.height] : null;
     if (words.current) {
       const at = c?.type === 'text' && S.words ? wordBoxes(ctx, c, S.time) : [];
@@ -127,8 +127,9 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
     const pin = { x: o.x * cv.width, y: o.y * cv.height }, mid = Math.hypot(x0 - pin.x, y0 - pin.y) < Math.hypot(b.w, b.h) * 0.1 ? b : pin, r0 = Math.hypot(x0 - mid.x, y0 - mid.y), a0 = Math.atan2(y0 - mid.y, x0 - mid.x);
     const off = [(b.x - pin.x) / cv.width, (b.y - pin.y) / cv.height]; // from the pivot to the middle, which is what snaps to the centre
     const grip = handle === 'piv' && clip.type === 'text' ? pivotGrip(ctx, clip, t) : null;
-    const set = (k: 'x' | 'y' | 'size' | 'sx' | 'sy', v: number) => { if (Math.abs((k === 'sx' || k === 'sy' ? (clip as ImageClip)[k] : valueAt(clip, k, t)) - v) > 1e-6) edit(clip, k, v); }; // no keyframes for what did not change
+    const set = (k: 'x' | 'y' | 'size' | 'sx' | 'sy' | 'wrap', v: number) => { if (Math.abs((k === 'x' || k === 'y' || k === 'size' ? valueAt(clip, k, t) : read(clip, k) as number) - v) > 1e-6) edit(clip, k, v); }; // no keyframes for what did not change
     const shape = clip.type === 'image' ? [clip.sx, clip.sy] : [1, 1];
+    const wide = clip.type === 'text' ? { b: textBox(ctx, clip, S.time), wrap: clip.wrap, most: Math.max(1, clip.wrap) } : null; // the box a text wraps in
     type Held = Pick<globalThis.PointerEvent, 'clientX' | 'clientY' | 'shiftKey' | 'altKey' | 'metaKey' | 'ctrlKey'>;
     let last: Held = e;
     const move = (ev: Held) => {
@@ -148,7 +149,19 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
         setGuides([q.snap[0] === null ? null : q.snap[0] / W, q.snap[1] === null ? null : q.snap[1] / H]);
         set('size', keep ? o.size * q.kx : o.size); set('sx', keep ? shape[0] : shape[0] * q.kx); set('sy', keep ? shape[1] : shape[1] * q.ky);
         set('x', o.x + (q.x - b.x) / W); set('y', o.y + (q.y - b.y) / H);
-      } else if (handle) edit(clip, 'size', Math.round(clamp(o.size * Math.hypot(x - mid.x, y - mid.y) / r0, 20, 6000)));
+      } else if (clip.type === 'text' && wide && (handle === 'e' || handle === 'w')) { // the words wrap anew: the other side and the top stay where they are
+        const many = targets(clip).length > 1, W = cv.width, q = resizeBox(wide.b, handle, x - x0, y - y0, { keep: false, middle: many || ev.altKey, min: 0.02, lines: snap ? [[0, W / 2, W], []] : undefined, near: 8 * z });
+        setGuides([q.snap[0] === null ? null : q.snap[0] / W, null]);
+        set('wrap', clamp(wide.b.full.w * q.kx / W, 0.05, wide.most));
+        if (many) return; // several lyrics at once each stay in place
+        set('x', o.x); set('y', o.y);
+        const side = ev.altKey ? 0 : handle === 'e' ? -1 : 1, from = wide.b.top(side), to = textBox(ctx, clip, S.time).top(side);
+        set('x', o.x + (from[0] - to[0]) / W); set('y', o.y + (from[1] - to[1]) / cv.height);
+      } else if (handle) {
+        const size = Math.round(clamp(o.size * Math.hypot(x - mid.x, y - mid.y) / r0, 20, 6000));
+        edit(clip, 'size', size);
+        if (wide && !clip.keys.size?.length) set('wrap', Math.min(wide.most, wide.wrap * size / o.size)); // the box grows with its words, so the lines stay as they are
+      }
       else {
         let nx = o.x + (x - x0) / cv.width, ny = o.y + (y - y0) / cv.height;
         if (ev.shiftKey) { if (Math.abs(x - x0) > Math.abs(y - y0)) ny = o.y; else nx = o.x; } // Shift keeps to one axis

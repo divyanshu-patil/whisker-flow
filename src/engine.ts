@@ -908,6 +908,14 @@ export function bounds(ctx: Ctx, c: TextClip | ImageClip, time: number, assets: 
   return { x, y, w: w * s * Math.abs(q.sx), h: h * s * Math.abs(q.sy), r: valueAt(c, 'rot', t), skew: Math.atan(Math.tan(q.skew * Math.PI / 180) / (q.sy || 1)) * 180 / Math.PI, full: { w, h } };
 }
 
+// The box a text wraps in, which is wider than its words when they leave room. top: where a point of its upper edge is, from -1 (left) to 1 (right).
+// With clips given, a lyric's box is as high as the largest one needs, like in bounds().
+export function textBox(ctx: Ctx, c: TextClip, time: number, clips?: Clip[]) {
+  const { width: W, height: H } = ctx.canvas, t = time - c.start, own = prepText(ctx, c, W, Math.min(W, H) / 1080).full, b = bounds(ctx, c, time, new Map(), clips)!;
+  const w = Math.max(own.w, c.wrap * W), spare = (w - own.w) / 2, off = c.align === 'left' ? spare : c.align === 'right' ? -spare : 0, out = onCanvas(c, t, W, H), [x, y] = out(off, 0);
+  return { ...b, x, y, w: b.w / b.full.w * w || w, full: { w, h: b.full.h }, top: (side: number) => out(off + side * w / 2, -own.h / 2) };
+}
+
 // What Instagram covers on a 9:16 reel, as shares of the frame: name on top, caption at the bottom, buttons down the right side.
 export const SAFE = { top: 0.14, bottom: 0.35, side: 0.06, rail: 0.21, railTop: 0.6 };
 export function isCovered(b: { x: number; y: number; w: number; h: number; r: number }, W: number, H: number) {

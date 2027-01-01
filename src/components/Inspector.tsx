@@ -219,7 +219,7 @@ const TitlePanel = ({ c }: { c: TextClip }) => {
         <Num label="Tracking" min={-20} max={60} {...b.num('spacing')} />
         <Num label="Line spacing" min={0.6} max={2.5} step={0.05} {...b.num('leading')} />
         <Num label="Curve" min={-100} max={100} {...b.num('curve')} />
-        <Num label="Max width" min={10} max={100} unit="%" {...b.num('wrap', ...pct)} />
+        <Num label="Text width" min={5} max={100} unit="%" {...b.num('wrap', ...pct)} />
       </Section>
       <Section title="Words" open={false}>
         <div className="wordrow head"><span>Word</span><span>Starts (s)</span><span>Size (%)</span><span>Colour</span></div>
