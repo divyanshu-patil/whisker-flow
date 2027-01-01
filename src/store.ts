@@ -461,7 +461,7 @@ export function setCrop(c: ImageClip, crop: ImageClip['crop']) { const a = pictu
 export const toggleFull = () => {
   if (document.fullscreenElement) return void document.exitFullscreen();
   setUi({ crop: null, pop: null });
-  document.getElementById('stage')?.requestFullscreen().catch(() => toast('The browser did not allow full screen.'));
+  document.getElementById('viewer')?.requestFullscreen().catch(() => toast('The browser did not allow full screen.'));
 };
 export function toggleCrop() {
   const c = selected().find(c => c.type === 'image');

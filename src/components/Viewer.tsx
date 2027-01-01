@@ -32,6 +32,13 @@ function pivotGrip(ctx: CanvasRenderingContext2D, c: TextClip, t: number) {
   return { box, em, px: (w ?? c).px ?? 0, py: (w ?? c).py ?? 0, words: w && c.words.map(o => ({ px: o.px ?? 0, py: o.py ?? 0 })), back: (x: number, y: number) => into(...out(x, y)) };
 }
 
+// Only shown in full screen, where there is no timeline to drag on.
+const SeekBar = () => {
+  const ref = useRef<HTMLInputElement>(null), { fps } = S.project;
+  useEffect(() => { const show = () => { if (ref.current) ref.current.value = String(S.time); }; show(); return onTick(show); });
+  return <input id="seek" ref={ref} type="range" aria-label="Seek" min={0} max={Math.max(1 / fps, projectEnd(S.project))} step={1 / fps} defaultValue={0} onChange={e => seek(+e.target.value)} />;
+};
+
 const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
   useStore();
   const p = S.project;
@@ -99,6 +106,10 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
     el.addEventListener('wheel', wheel, { passive: false });
     return () => el.removeEventListener('wheel', wheel);
   }, []);
+
+  const [resting, setResting] = useState(false), rest = useRef(0); // the pointer has not moved for a while
+  const wake = () => { clearTimeout(rest.current); setResting(false); rest.current = window.setTimeout(() => setResting(true), 2500); };
+  useEffect(() => { addEventListener('keydown', wake); document.addEventListener('fullscreenchange', wake); return () => { removeEventListener('keydown', wake); document.removeEventListener('fullscreenchange', wake); clearTimeout(rest.current); }; }, []);
 
   const fontKey = JSON.stringify(p.clips.flatMap(c => (c.type === 'text' ? [[c.font, c.weight, c.italic, clipText(c)]] : [])));
   useEffect(() => { ensureFonts(S.project.clips).catch((e: Error) => toast(e.message)).finally(repaint); }, [fontKey]);
@@ -214,8 +225,8 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
     return u && c?.type === 'text' ? (tap.byWord ? c.words[u[1]].w : clipText(c)) : '';
   };
   return (
-    <main id="viewer">
-      <div id="stage" ref={host}>
+    <main id="viewer" className={resting && S.playing ? 'resting' : ''} onPointerMove={wake} onPointerDown={wake}>
+      <div id="stage" ref={host} onClick={e => { if (document.fullscreenElement && e.target === host.current) togglePlay(); }}>
         <div id="frame" style={{ width: size[0], height: size[1], translate: `${eye.x}px ${eye.y}px` }} onPointerDown={down} onDoubleClick={twice}
           onDragOver={e => { if (e.dataTransfer.types.includes(ASSET_TYPE)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
           onDrop={e => { const id = e.dataTransfer.getData(ASSET_TYPE), r = e.currentTarget.getBoundingClientRect(); if (id) { e.preventDefault(); addOverlay(id, { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }); } }}>
@@ -260,6 +271,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
         )}
       </div>
       <div id="transport">
+        <SeekBar />
         <Timecode />
         <div className="row">
           <button className="ghost" title="Go to start (Home)" onClick={() => seek(0)}><Icon n="start" /></button>
@@ -273,7 +285,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
           <button className={S.crop ? 'ghost on' : 'ghost'} aria-pressed={!!S.crop} title="Crop the selected image or video with the mouse (C)" onClick={toggleCrop}><Icon n="crop" /></button>
           <button className={S.safe ? 'ghost on' : 'ghost'} aria-pressed={S.safe} aria-label="Reels safe area" title="Show what Instagram covers. This is never in the render." onClick={() => setUi({ safe: !S.safe })}><Icon n="phone" /></button>
           <button className={S.muted ? 'ghost on' : 'ghost'} aria-pressed={S.muted} aria-label="Mute preview" title="Mute the preview. Renders keep their sound." onClick={toggleMute}><Icon n={S.muted ? 'muted' : 'sound'} /></button>
-          <button className="ghost" title="Full screen (P)" onClick={toggleFull}><Icon n="full" /></button>
+          <button className="ghost" title="Full screen on or off (P)" onClick={toggleFull}><Icon n="full" /></button>
         </div>
         <span className="tc" title="Timeline length">{S.playing && S.rate !== 1 ? `${S.rate}x` : formatTimecode(projectEnd(p), p.fps)}</span>
       </div>
