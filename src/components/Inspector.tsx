@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState } from 'react';
+import { Fragment, useEffect, useReducer, useRef, useState } from 'react';
 import { ANIMS, BLENDS, clipText, EASES, LOOPS, MASKS, newClip, REVEALS, setClipText, span, spreadWords, toOwn, TRANS, valueAt } from '../engine.ts';
 import { EFFECT_NAMES, EFFECTS } from '../fx.ts';
 import { nearestWeight, weightsOf } from '../fonts.ts';
@@ -269,15 +269,21 @@ const Shadow = ({ c }: { c: TextClip | ImageClip }) => {
 
 const GROUPS = [...new Set(EFFECT_NAMES.map(k => EFFECTS[k][1]))];
 const Effects = ({ c }: { c: TextClip | ImageClip }) => {
-  const b = binder(c), [shown, setShown] = useState<EffectName[]>([]), on = EFFECT_NAMES.filter(k => c.effects[k] || shown.includes(k)); // one dragged to 0 stays until the panel closes
+  const b = binder(c), [q, setQ] = useState(''), [shown, setShown] = useState<EffectName[]>([]), on = EFFECT_NAMES.filter(k => c.effects[k] || shown.includes(k)); // one dragged to 0 stays until the panel closes
   const flip = (k: EffectName) => { const off = on.includes(k); setShown(off ? shown.filter(s => s !== k) : [...shown, k]); edit(c, `effects.${k}`, off ? 0 : ['invert', 'duotone', 'thermal', 'neon', 'sketch', 'film'].includes(k) ? 100 : 50); };
+  // every word typed has to start a word of the name, the group or the short name in the code (bulge, strobe)
+  const hit = (s: string) => q.toLowerCase().replace('color', 'colour').split(/\s+/).every(w => ` ${s}`.toLowerCase().includes(` ${w}`));
+  const looks = Object.entries(EFFECT_SETS).filter(([k]) => hit(`${k} looks`)), groups = GROUPS.map(g => [g, EFFECT_NAMES.filter(k => EFFECTS[k][1] === g && hit(`${k} ${EFFECTS[k][0]} ${g}`))] as const).filter(([, ks]) => ks.length);
   return (
     <Section title="Effects" reset={() => { setShown([]); setEffects(c, {}); }}>
-      <div className="styles">{Object.entries(EFFECT_SETS).map(([k, [set, move]]) => <button key={k} onClick={() => { setShown([]); setEffects(c, set, move); }}>{k}</button>)}</div>
+      <input type="search" placeholder="Search effects" aria-label="Search effects" value={q} onChange={e => setQ(e.target.value)} />
+      {on.length > 0 && <h4>In use</h4>}
       {on.map(k => <Num key={k} label={EFFECTS[k][0]} min={k === 'warm' ? -100 : 0} max={100} {...b.num(`effects.${k}`)} />)}
       {on.includes('duotone') && <><Color label="Dark parts" {...b.str('tone.dark')} /><Color label="Light parts" {...b.str('tone.light')} /></>}
       {on.length > 0 && <Choice label="Strength" value={c.fxMove} set={v => edit(c, 'fxMove', v as VisualClip['fxMove'])} options={[['steady', 'Steady'], ['beat', 'Hits on the beat'], ['up', 'Builds up'], ['down', 'Fades away']]} />}
-      {GROUPS.map(g => <div key={g} className="fxgroup"><span>{g}</span><div className="styles">{EFFECT_NAMES.filter(k => EFFECTS[k][1] === g).map(k => <button key={k} aria-pressed={on.includes(k)} className={on.includes(k) ? 'on' : ''} onClick={() => flip(k)}>{EFFECTS[k][0]}</button>)}</div></div>)}
+      {looks.length > 0 && <><h4>Looks</h4><div className="styles fx">{looks.map(([k, [set, move]]) => <button key={k} title="Replaces the effects in use" onClick={() => { setShown([]); setEffects(c, set, move); }}>{k}</button>)}</div></>}
+      {groups.map(([g, ks]) => <Fragment key={g}><h4>{g}</h4><div className="styles fx">{ks.map(k => <button key={k} aria-pressed={on.includes(k)} className={on.includes(k) ? 'on' : ''} onClick={() => flip(k)}>{EFFECTS[k][0]}</button>)}</div></Fragment>)}
+      {!looks.length && !groups.length && <p className="hint">No effect matches “{q}”.</p>}
     </Section>
   );
 };

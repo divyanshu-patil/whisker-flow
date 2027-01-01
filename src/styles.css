@@ -157,7 +157,7 @@ dialog { border: 1px solid var(--edge); border-radius: 8px; padding: 16px; backg
 
 .styles button.on, .seg button.on, #cropbar button.on { background: #e3e3e8; border-color: #e3e3e8; color: #17171a; }
 .seg { display: flex; } .seg button { flex: 1; border-radius: 0; padding: 3px 6px; } .seg button + button { border-left: 0; } .seg button:first-child { border-radius: 4px 0 0 4px; } .seg button:last-child { border-radius: 0 4px 4px 0; }
-.fxgroup { display: grid; grid-template-columns: 56px 1fr; gap: 5px; align-items: start; } .fxgroup > span { color: var(--dim); padding-top: 5px; } .fxgroup button { padding: 3px 7px; font-size: 12px; }
+.styles.fx { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); } .fx button { padding: 4px 3px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .body h4 { margin: 6px 0 0; font-size: 11.5px; font-weight: 500; color: var(--dim); }
 .gap { position: absolute; top: 2px; bottom: 2px; border: 1px dashed var(--play); background: #f0523d26; pointer-events: none; }
 .word { position: absolute; left: 0; top: 0; border: 1px dashed #fff9; cursor: pointer; touch-action: none; } .word.on { border: 1.5px solid var(--play); background: #f0523d2e; }
 #wordpop { position: fixed; z-index: 55; display: flex; align-items: center; gap: 6px; background: var(--raise); border: 1px solid var(--edge); border-radius: 7px; padding: 6px 8px; box-shadow: 0 12px 34px #000b; } #wordpop b { font-weight: 500; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #wordpop button:not(.main):not(.ghost) { background: #3b3b43; }
