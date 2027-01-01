@@ -531,7 +531,7 @@ export function addTransition() {
 }
 export function transitionEverywhere(from: TextClip | ImageClip) {
   const to = cuts().filter(c => c.track === from.track);
-  to.forEach(c => (c.trans = { ...from.trans })); commit(); toast(`Used on ${to.length} ${to.length === 1 ? 'cut' : 'cuts'}.`);
+  to.forEach(c => { c.trans = { ...from.trans }; if (c.type === 'text' && from.type === 'text') c.keep = structuredClone(from.keep); }); commit(); toast(`Used on ${to.length} ${to.length === 1 ? 'cut' : 'cuts'}.`);
 }
 
 export function setRamp(c: ImageClip, points: [at: number, speed: number][] | null) {
@@ -567,8 +567,8 @@ export function setEffects(c: TextClip | ImageClip, set: Partial<Amounts>, fxMov
 
 // Everything about how a text moves, given to every other text in the project.
 export function copyMotion(from: TextClip) {
-  const { reveal, unit, leave, flow, in: into, out, loop, mblur, trans } = from, to = S.project.clips.filter((c): c is TextClip => c.type === 'text' && c !== from && !isLocked(c));
-  to.forEach(c => Object.assign(c, structuredClone({ reveal, unit, leave, flow, in: into, out, loop, mblur, trans }))); commit(); toast(`Animation copied to ${to.length} other ${to.length === 1 ? 'text' : 'texts'}.`);
+  const { reveal, unit, leave, flow, in: into, out, loop, mblur, trans, keep } = from, to = S.project.clips.filter((c): c is TextClip => c.type === 'text' && c !== from && !isLocked(c));
+  to.forEach(c => Object.assign(c, structuredClone({ reveal, unit, leave, flow, in: into, out, loop, mblur, trans, keep }))); commit(); toast(`Animation copied to ${to.length} other ${to.length === 1 ? 'text' : 'texts'}.`);
 }
 export function previewClip(c: Clip) { const back = stopAt?.[1] ?? S.time; setTime(Math.max(0, c.start - 0.3)); stopAt = [Math.min(c.start + c.dur + 0.3, contentEnd(S.project) - 0.05), back]; void play(1, true); }
 

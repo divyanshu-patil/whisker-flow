@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react';
-import { bounds, clamp, clipText, dragCrop, isActive, linear, newClip, projectEnd, recrop, render, resizeBox, SAFE, stack, textBox, undoLinear, valueAt, wordBoxes } from '../engine.ts';
+import { asShown, bounds, clamp, clipText, dragCrop, isActive, linear, newClip, projectEnd, recrop, render, resizeBox, SAFE, stack, textBox, undoLinear, valueAt, wordBoxes } from '../engine.ts';
 import { ensureFonts } from '../fonts.ts';
 import { formatTimecode } from '../timecode.ts';
 import { addOverlay, commit, edit, fitView, isLocked, jumpEdit, onTick, pause, pictureOf, read, seek, select, selected, setCrop, setCropShape, setPivot, setWordPivot, setUi, showLyric, shuttle, targets, tapEnd, tapHit, toast, zoomView, toggleCrop, toggleFull, S, toggleMute, togglePlay, useStore } from '../store.ts';
@@ -26,7 +26,7 @@ function uncropped(c: ImageClip, pic: { w: number; h: number }, p: { w: number; 
 // What dragging a pivot needs: where it was, the box it snaps to, and the way from the canvas back into the text or word.
 function pivotGrip(ctx: CanvasRenderingContext2D, c: TextClip, t: number) {
   const u = Math.min(ctx.canvas.width, ctx.canvas.height) / 1080, i = S.words?.[0], out = undoLinear(linear(valueAt(c, 'rot', t), c, valueAt(c, 'size', t) / c.size)), w = i === undefined ? null : c.words[i];
-  const box = w ? wordBoxes(ctx, c, c.start + t).find(b => b.i === i) : bounds(ctx, c, c.start + t, S.assets, S.project.clips), em = c.size * u * (w?.size ?? 1);
+  const box = w ? wordBoxes(ctx, asShown(S.project, c), c.start + t).find(b => b.i === i) : bounds(ctx, c, c.start + t, S.assets, S.project.clips), em = c.size * u * (w?.size ?? 1);
   if (!box) return null;
   const into = w ? undoLinear(linear(w.r ?? 0, w, em)) : (x: number, y: number) => [x / em, y / em];
   return { box, em, px: (w ?? c).px ?? 0, py: (w ?? c).py ?? 0, words: w && c.words.map(o => ({ px: o.px ?? 0, py: o.py ?? 0 })), back: (x: number, y: number) => into(...out(x, y)) };
@@ -64,7 +64,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
     const c = S.playing || S.page !== 'edit' || full ? undefined : current(), b = c && (c.type === 'text' ? textBox(ctx, c, S.time, S.project.clips) : bounds(ctx, c, S.time, S.assets, S.project.clips));
     let pin = c?.type === 'text' && b ? [valueAt(c, 'x', S.time - c.start) * cv.width, valueAt(c, 'y', S.time - c.start) * cv.height] : null;
     if (words.current) {
-      const at = c?.type === 'text' && S.words ? wordBoxes(ctx, c, S.time) : [];
+      const at = c?.type === 'text' && S.words ? wordBoxes(ctx, asShown(S.project, c), S.time) : [];
       if (S.words) pin = at.find(w => w.i === S.words![0])?.pin ?? null;
       [...words.current.children].forEach((el, i) => { const w = at.find(w => w.i === i); (el as HTMLElement).hidden = !w; if (w) cover(el as HTMLElement, w, cv.clientWidth / cv.width); });
     }
@@ -191,7 +191,7 @@ const Viewer = ({ pick }: { pick: (accept: string) => void }) => {
     const c = S.playing || S.tap || S.crop || S.page !== 'edit' ? undefined : current(), cv = view.current!, rect = cv.getBoundingClientRect(), z = cv.width / rect.width;
     if (!c || isLocked(c)) return;
     if (c.type === 'image') return toggleCrop();
-    const x = (e.clientX - rect.left) * z, y = (e.clientY - rect.top) * z, hit = wordBoxes(cv.getContext('2d')!, c, S.time).find(b => inside(b, x, y));
+    const x = (e.clientX - rect.left) * z, y = (e.clientY - rect.top) * z, hit = wordBoxes(cv.getContext('2d')!, asShown(S.project, c), S.time).find(b => inside(b, x, y));
     if (hit) setUi({ words: [hit.i], pop: { x: e.clientX, y: rect.top + (hit.y - hit.h / 2) / z } });
   };
   const text = S.words && !S.playing ? selected().find((c): c is TextClip => c.type === 'text') : undefined;

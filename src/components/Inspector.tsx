@@ -346,9 +346,15 @@ const AnimationPanel = ({ c }: { c: TextClip | ImageClip }) => {
       {c.type === 'text' && <Section title="Text out" reset={b.reset('out')}><MotionFields label="Animation" {...motionOf(c, 'out')} /></Section>}
       {c.type === 'text' && <Section title={c.reveal === 'letter' ? 'Each letter out' : 'Each word out'} reset={b.reset('leave')} open={c.leave.type !== 'none'}><MotionFields label="Animation" small gap {...motionOf(c, 'leave')} /></Section>}
       {!(c.type === 'image' && c.below) && (
-        <Section title={c.type === 'text' ? 'Transition from the text before' : 'Transition from the clip before'} reset={b.reset('trans')}>
-          <Choice label="Transition" {...b.str('trans.type')} options={names(TRANS)} />
+        <Section title={c.type === 'text' ? 'Transition from the text before' : 'Transition from the clip before'} reset={b.reset('trans', ...(c.type === 'text' ? ['keep'] : []))}>
+          <Choice label="Transition" {...b.str('trans.type')} options={names(TRANS).filter(([k]) => k !== 'letters' || c.type === 'text')} />
           {c.trans.type !== 'none' && <Num label="Duration" min={0.1} max={2} step={0.05} unit=" s" {...b.num('trans.dur')} />}
+          {c.type === 'text' && c.trans.type === 'letters' && <>
+            <p className="hint">Letters in both texts move to their new place. This text then shows all at once, instead of by its own reveal.</p>
+            <Choice label="Slide curve" {...b.str('keep.ease')} options={CURVES} />
+            <MotionFields label="New letters" small gap {...motionOf(c, 'keep.in')} />
+            <MotionFields label="Old letters" small gap {...motionOf(c, 'keep.out')} />
+          </>}
           {!hasCut(c) && c.trans.type !== 'none' && <p className="hint">No clip touches the start of this one, so it arrives over the layers below.</p>}
           <button onClick={() => transitionEverywhere(c)}>Use on every cut of this track</button>
         </Section>

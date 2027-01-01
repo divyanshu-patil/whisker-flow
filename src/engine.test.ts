@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cutWords, limitLyrics, parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, resizeBox, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
+import { asShown, cutWords, keptLetters, limitLyrics, parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, resizeBox, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
 import { formatTimecode, parseTimecode } from './timecode.ts';
 import type { Clip, Project } from './types.ts';
 
@@ -132,6 +132,13 @@ assert.deepEqual(texts(cut9), [['one two', 10, 2], ['three', 12, 1], ['four five
 assert.equal(cut5.length, 6); assert.deepEqual(texts(limitLyrics(cut5, 0)), texts(song3)); assert.deepEqual((limitLyrics(cut5, 0)[0] as typeof line).words.map(w => w.t), [0, 1, 2, 3, 4]);
 assert.ok(limitLyrics(cut9, 9).every((c, i) => c === cut9[i])); // nothing to do leaves every clip alone
 (cut9[1] as typeof line).color = '#123456'; assert.equal(limitLyrics(cut9, 0).length, 4); // styled on its own: not swallowed
+// letters kept from one text to the next: whole words first, then the nearest of the same letter, none used twice
+const row = (s: string) => s.split(' ').flatMap((w, i) => [...w].map((s, j) => ({ i, s, x: i * 100 + j * 10, y: 0 })));
+const kept2 = (a: string, b: string) => { const A = row(a), B = row(b), m = keptLetters(A, B); assert.equal(new Set(m.values()).size, m.size); return [...m].sort(([p], [q]) => p - q).map(([j, i]) => `${B[j].s}${A[i].i}>${B[j].i}`).join(' '); };
+assert.equal(kept2('hey', 'been'), 'e0>0'); assert.equal(kept2('ab', 'cd'), ''); assert.equal(kept2('eel the', 'the'), 't1>0 h1>0 e1>0');
+const t1 = newClip('text', { id: 'k1', track: 'V', start: 0, dur: 2, words: tokenize('old'), leave: { type: 'pop', dur: 0.2 } }), t2 = newClip('text', { id: 'k2', track: 'V', start: 2, dur: 2, words: tokenize('new'), trans: { type: 'letters', dur: 0.5 } }), far = { ...t2, start: 2.5 };
+const two2 = (b: typeof t2) => ({ tracks: reelOf.tracks, clips: [t1, b] }) as unknown as Project;
+assert.deepEqual([asShown(two2(t2), t2).reveal, asShown(two2(t2), t1).leave.type, asShown(two2(far), far).reveal, asShown(two2(far), t1).leave.type], ['all', 'none', 'word', 'pop']); // only between texts that touch
 // pictures fitted to lyric lines: repeated when too few, shared when too many, always up to the last line's end
 const two = [{ start: 1, dur: 2 }, { start: 3, dur: 4 }];
 assert.deepEqual(lyricSlots(two, 1), [{ i: 0, start: 1, dur: 2 }, { i: 0, start: 3, dur: 4 }]);
