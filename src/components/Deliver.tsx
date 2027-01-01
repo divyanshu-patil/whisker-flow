@@ -43,7 +43,7 @@ const ReelCheck = ({ p, o, length }: { p: Project; o: RenderSettings; length: nu
 const Deliver = () => {
   const S = useStore(), p = S.project, [name, setName] = useState<string | null>(null);
   const [o, setO] = useState<RenderSettings>({ short: 1080, fps: p.fps, quality: 0.14, wholeTimeline: !p.range, audio: true });
-  const set = (patch: Partial<RenderSettings>) => setO({ ...o, ...patch }), [a, b] = renderSpan(p, o.wholeTimeline);
+  const set = (patch: Partial<RenderSettings>) => setO({ ...o, ...patch }), [a, b] = renderSpan(p, o.wholeTimeline), full = renderSpan(p, true)[1];
   const busy = S.jobs.some(j => j.status === 'rendering'), tags = p.caption.match(/#[\p{L}\p{N}_]+/gu)?.length ?? 0;
   return (
     <aside id="left" className="panel">
@@ -58,7 +58,8 @@ const Deliver = () => {
         <label className="field"><span>Quality</span><select value={o.quality} onChange={e => set({ quality: +e.target.value })}><option value={0.07}>Small file</option><option value={0.14}>High</option><option value={0.28}>Best</option></select></label>
         <label className="field"><span>Render</span><select value={o.wholeTimeline ? 'all' : 'range'} onChange={e => set({ wholeTimeline: e.target.value === 'all' })}><option value="all">Entire timeline</option><option value="range" disabled={!p.range}>In to out range</option></select></label>
         <label className="field"><span>Export audio</span><input type="checkbox" checked={o.audio} onChange={e => set({ audio: e.target.checked })} /></label>
-        <p className="hint">Length {formatTimecode(b - a, o.fps)}</p>
+        {b - a > full - 0.05 ? <p className="hint">Length {formatTimecode(b - a, o.fps)}</p>
+          : <ul className="checks" role="status"><li className="bad"><b>!</b><span>Only {formatTimecode(b - a, o.fps)} of {formatTimecode(full, o.fps)}</span><button onClick={() => set({ wholeTimeline: true })}>Render all</button></li></ul>}
         {b > a && !p.bg.none && <ReelCheck p={p} o={o} length={b - a} />}
         {!p.bg.none && <button disabled={b <= a} onClick={() => void saveCover()} title="Move the playhead to the frame you want first">Save this frame as the cover</button>}
         <label id="caption"><span>Caption</span>

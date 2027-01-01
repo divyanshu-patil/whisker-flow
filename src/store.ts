@@ -271,7 +271,8 @@ export function toggleMarker() {
 export function setRange(edge: 'in' | 'out' | 'clear') {
   const p = S.project, end = p.end ?? Math.max(projectEnd(p), S.time + 1), [a, b] = p.range ?? [0, end], t = Math.min(S.time, end);
   if (edge === 'in' && t > end - 0.05) return toast('The video has already ended here.');
-  p.range = edge === 'clear' ? null : edge === 'in' ? [t, b > t + 0.05 ? b : end] : [a < t - 0.05 ? a : 0, Math.max(t, 0.1)];
+  if (edge === 'out' && t < 0.1) return toast('Move the playhead to where the range should end first.');
+  p.range = edge === 'clear' ? null : edge === 'in' ? [t, b > t + 0.05 ? b : end] : [a < t - 0.05 ? a : 0, t];
   commit();
 }
 
