@@ -164,6 +164,12 @@ export function showLyric(c: Clip) {
   };
   if (S.leftOpen) show(); else setTimeout(() => { if (!S.words) show(); }, 350); // opening the panel moves the preview, so first see whether this becomes a double-click on a word
 }
+// Every clip on a track. add: along with what is selected already, or without them if they all are.
+export function selectTrack(t: Track, add = false) {
+  if (t.locked) return toast('This track is locked. Unlock it to edit its clips.');
+  const own = S.project.clips.filter(c => c.track === t.id).map(c => c.id), all = own.every(id => S.sel.includes(id));
+  select(add ? [...S.sel.filter(id => !own.includes(id)), ...(all ? [] : own)] : own);
+}
 export const selectAll = () => select(S.project.clips.filter(c => !isLocked(c)).map(c => c.id));
 
 const drop = (gone: Clip[]) => { S.project.clips = S.project.clips.filter(c => !gone.includes(c)); };
