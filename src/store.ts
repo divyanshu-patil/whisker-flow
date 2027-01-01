@@ -446,7 +446,13 @@ const textSpot = () => (portrait() ? { x: 0.5, y: 0.505, size: 190 } : { x: 0.72
 // Dark ink suits the plain background but vanishes over footage.
 const onVideo = () => ({ color: '#ffffff', shadow: { color: '#000000', a: 0.6, blur: 24, x: 0, y: 4 } });
 const textLook = () => (S.project.clips.some(isVideo) ? onVideo() : {});
-const imageSpot = () => { const c = imageClips().at(-1); return c ? { x: c.x, y: c.y, size: c.size } : portrait() ? { x: 0.5, y: 0.29, size: 580 } : { x: 0.29, y: 0.5, size: 680 }; }; // where the last one is, but not its effects
+// A new picture takes the full width or height of the frame, whichever it reaches first, without cutting anything off.
+// at: where it was dropped, which only counts in the direction that has room left.
+function imageSpot(a: Asset, at = { x: 0.5, y: 0.5 }) {
+  if (a.type === 'audio') return at;
+  const { w: W, h: H } = S.project, k = Math.min(W / a.w, H / a.h), inside = (v: number, part: number) => clamp(v, Math.min(0.5, part / 2), Math.max(0.5, 1 - part / 2));
+  return { x: inside(at.x, a.w * k / W), y: inside(at.y, a.h * k / H), size: frameSize(a, WHOLE, S.project, 'fit') };
+}
 
 export const pictureOf = (c: ImageClip) => { if (c.below) return { w: S.project.w, h: S.project.h }; const a = S.assets.get(c.asset); return a && a.type !== 'audio' ? a : null; };
 const WHOLE = { l: 0, t: 0, r: 0, b: 0 };
@@ -637,7 +643,7 @@ export function syncToLyrics(kind: 'image' | 'video' | 'both') {
   const used = new Set(p.clips.map(c => (c.type === 'text' ? '' : sourceOf(c)))), pool = p.media.flatMap(id => { const a = S.assets.get(id); return a && !used.has(id) && wants(a.type) ? [a] : []; });
   if (!lines.length || !(fresh.length + pool.length)) return toast(`Add lyrics and at least one ${kind === 'both' ? 'image or video' : kind} first.`);
   const src: Clip[][] = structuredClone([...fresh.map(c => twins(c) as Clip[]), ...pool.map(a => (a.type === 'video' ? videoClips(a, end)
-    : [newClip('image', { ...imageSpot(), asset: a.id, start: end, track: trackFor('image', end, 1) })]))]);
+    : [newClip('image', { ...imageSpot(a), asset: a.id, start: end, track: trackFor('image', end, 1) })]))]);
   drop(have.flatMap(c => twins(c)));
   const from = new Map<number, number>(); // where a video that comes back carries on
   const made = lyricSlots(lines, src.length).flatMap(({ i, start, dur }) => {
@@ -775,12 +781,12 @@ export function insertAsset(id: string, start: number, trackId?: string, soundOn
   if (!a) return;
   if (a.type === 'video') return insertVideo(a, start, lane, soundOnly);
   const t = lane?.kind === (a.type === 'audio' ? 'audio' : 'visual') ? lane : undefined;
-  const c = a.type === 'audio' ? newClip('audio', { asset: id, start, dur: a.dur }) : newClip('image', { ...imageSpot(), asset: id, start, dur: 2 });
+  const c = a.type === 'audio' ? newClip('audio', { asset: id, start, dur: a.dur }) : newClip('image', { ...imageSpot(a), asset: id, start, dur: 2 });
   c.track = t?.id ?? trackFor(c.type, start, c.dur);
   S.project.clips.push(c); S.sel = [c.id]; overwrite([c]);
 }
-// A smaller picture or video over whatever is on screen at the playhead, under the lyrics.
-export function addOverlay(id: string, at = { x: 0.5, y: 0.3 }) {
+// A smaller picture or video over whatever is on screen at the playhead, under the lyrics. at: where it was dropped; pictures are then as large as fits.
+export function addOverlay(id: string, at?: { x: number; y: number }) {
   const a = S.assets.get(id), { tracks, clips } = S.project;
   if (!a) return;
   if (a.type === 'audio') return insertAsset(id, S.time);
@@ -788,7 +794,7 @@ export function addOverlay(id: string, at = { x: 0.5, y: 0.3 }) {
   const top = tracks.findIndex(t => on(t).some(c => c.type === 'image' && !c.below && meets(c))), at0 = top < 0 ? tracks.findLastIndex(t => t.kind === 'visual') + 1 : top;
   let t = tracks.slice(0, at0).findLast(t => t.kind === 'visual' && !t.locked && t.name !== 'Lyrics' && !on(t).some(c => meets(c) || c.type === 'text' || c.type === 'image' && c.below));
   if (!t) { t = newTrack('Overlay', 'visual'); tracks.splice(at0, 0, t); }
-  const look: Partial<ImageClip> = { ...at, size: Math.round(frameSize(a, WHOLE, S.project, 'fit') * 0.55) };
+  const look: Partial<ImageClip> = at && a.type === 'image' ? imageSpot(a, at) : { ...(at ?? { x: 0.5, y: 0.3 }), size: Math.round(frameSize(a, WHOLE, S.project, 'fit') * 0.55) };
   if (a.type === 'video') return insertVideo(a, start, t, false, look);
   const c = newClip('image', { ...look, asset: id, start, dur, track: t.id });
   clips.push(c); S.sel = [c.id]; commit();
@@ -823,14 +829,14 @@ export function removeAsset(id: string) {
 
 // New images take the lyric lines that have none yet, then follow on at 1.5 s each.
 export function placeImages(pics: Asset[]) {
-  const have = imageClips(), spot = imageSpot();
+  const have = imageClips();
   const open = lyricClips().filter(l => !have.some(c => c.start < l.start + l.dur - 0.05 && c.start + c.dur > l.start + 0.05));
   let t = Math.max(0, ...have.map(c => c.start + c.dur), ...open.slice(0, pics.length).map(l => l.start + l.dur));
   const track = have[0]?.track ?? trackFor('image', 0, 1e6);
   const made = pics.map((a, i) => {
     const slot = open[i] ?? { start: t, dur: 1.5 };
     if (!open[i]) t += 1.5;
-    return newClip('image', { ...spot, asset: a.id, start: slot.start, dur: slot.dur, track });
+    return newClip('image', { ...imageSpot(a), asset: a.id, start: slot.start, dur: slot.dur, track });
   });
   S.project.clips.push(...made); S.sel = [made[0].id]; commit();
 }
