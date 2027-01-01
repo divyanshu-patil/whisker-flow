@@ -513,7 +513,7 @@ function handOver(ctx: Ctx, a: TextClip, b: TextClip, W: number, H: number, u: n
     const t = b.start + s - c.start, p = place(c, t, W, H, u, { into: still, out: still, tail: 0, beat: q => beat(c.start + q) }), em = c.size * u, l = linear(p.r, { sx: p.sx * c.sx, sy: p.sy * c.sy, skew: p.skew + c.skew }, p.s), un = undoLinear(l);
     const word = (n: Unit) => { const w = c.words[n.i]; return { w, l: linear(w.r ?? 0, w), at: [n.cx + (w.x ?? 0) * u, n.cy + (w.y ?? 0) * u], pin: [n.cx + (w.px ?? 0) * em * n.k, n.cy + (w.py ?? 0) * em * n.k] }; };
     return {
-      units: textUnits(c, m, t),
+      units: textUnits(c, m, t), lens: lensOf(c, m, p, u),
       out: (n: Unit) => { const q = word(n), [x, y] = q.l(n.x - q.pin[0], n.y - q.pin[1]), [X, Y] = l(x + q.at[0] - c.px * em, y + q.at[1] - c.py * em); return [p.x + X, p.y + Y]; }, // to the canvas
       back: (n: Unit, X: number, Y: number) => { const q = word(n), [x, y] = un(X - p.x, Y - p.y), [dx, dy] = undoLinear(q.l)(x + c.px * em - q.at[0], y + c.py * em - q.at[1]); return [dx + q.pin[0], dy + q.pin[1]]; },
       size: (n: Unit) => { const w = c.words[n.i], k = m.px * n.k * p.s; return [k * p.sx * c.sx * (w.sx ?? 1), k * p.sy * c.sy * (w.sy ?? 1)]; },
@@ -524,6 +524,7 @@ function handOver(ctx: Ctx, a: TextClip, b: TextClip, W: number, H: number, u: n
   const travel = (s: number) => EASES[b.keep.ease][1](clamp(s / D));
   return {
     travel,
+    lens: (s: number) => { const A = look(a, ready[0], s).lens, B = look(b, ready[1], s).lens, q = clamp(travel(s)); return A.map((v, i) => lerp(v, B[i], q)); }, // both texts share one lens on the way
     old: (s: number) => {
       const m = b.keep.out, rest = look(a, ready[0], s).units.filter((_, j) => !gone.has(j)), dur = Math.max(0.001, Math.min(m.dur, D)), gap = Math.min(m.gap ?? 0, (D - dur) / Math.max(1, rest.length - 1)); // all gone when the transition ends
       return rest.map((n, j) => ({ ...n, an: mix(n.an, m.type === 'none' ? { a: s < D / 2 ? 1 : 0 } : motionPose(m, 1 - clamp((s - j * gap) / dur), 0.12)) }));
@@ -577,9 +578,9 @@ function strengths(c: VisualClip, t: number, beat: number, extra?: Pose['fx']): 
   return { v, any, moving };
 }
 // Effects on what p holds. base: the size blurs are measured against. solid: a picture to its edges, which a blur must not soften.
-function applyEffects(p: OffscreenCanvasRenderingContext2D, c: TextClip | ImageClip, v: Amounts, time: number, base: number, pad: number, solid: boolean) {
+function applyEffects(p: OffscreenCanvasRenderingContext2D, c: TextClip | ImageClip, v: Amounts, time: number, base: number, pad: number, solid: boolean, lens?: number[]) {
   const key = c.type === 'image' ? c.key : undefined;
-  if (needsShader(v, key)) shadePixels(p, v, c.tone, key, time, pad);
+  if (needsShader(v, key)) shadePixels(p, v, c.tone, key, time, pad, lens);
   if (v.blur) {
     const r = v.blur / 100 * 0.05 * base, g = solid ? r * 2.5 : 0;
     p.save(); p.filter = `blur(${r}px)`; p.globalCompositeOperation = 'copy'; p.drawImage(p.canvas, -g, -g, p.canvas.width + g * 2, p.canvas.height + g * 2); p.restore();
@@ -744,9 +745,11 @@ function place(c: VisualClip, t: number, W: number, H: number, u: number, d: Dri
 }
 
 const scratch: Record<string, OffscreenCanvasRenderingContext2D> = {};
+let tier = ''; // layers for drawing at a higher resolution are kept apart, or both would be made anew on every frame
 function layer(name: string, W: number, H: number) {
+  name += tier;
   let c = scratch[name];
-  if (!c || c.canvas.width !== W || c.canvas.height !== H) c = scratch[name] = canvas(W, H).getContext('2d', name === 'sum' ? { colorType: 'float16' } as CanvasRenderingContext2DSettings : {})!; // float: averaging many samples in 8 bits shifts colours
+  if (!c || c.canvas.width !== W || c.canvas.height !== H) c = scratch[name] = canvas(W, H).getContext('2d', name.startsWith('sum') ? { colorType: 'float16' } as CanvasRenderingContext2DSettings : {})!; // float: averaging many samples in 8 bits shifts colours
   c.reset();
   return c;
 }
@@ -763,9 +766,24 @@ function backdrop(img: CanvasImageSource, w: number, h: number, W: number, H: nu
   return g.canvas;
 }
 
+// The circle a text fills: its middle and radius on the canvas. The fisheye on a text works inside it.
+function lensOf(c: TextClip, m: Prepared, p: ReturnType<typeof place>, u: number) {
+  const em = c.size * u, pad = c.box.a > 0 ? c.box.pad * u : 0, l = linear(p.r, { sx: p.sx * c.sx, sy: p.sy * c.sy, skew: p.skew + c.skew }, p.s), [x, y] = l(-c.px * em, -c.py * em);
+  return [p.x + x, p.y + y, Math.max(1, Math.hypot((m.full.w / 2 + pad) * p.sx * c.sx, (m.full.h / 2 + pad / 2) * p.sy * c.sy) * p.s * 1.04)];
+}
+
 let snapshots = 0;
 function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H: number, drive: Drive, asset?: Asset, frames?: Frames) {
-  const u = Math.min(W, H) / 1080, local = time - c.start;
+  const u = Math.min(W, H) / 1080, local = time - c.start, fine = Math.min(2, 4096 / Math.max(W, H));
+  if (c.type === 'text' && c.effects.bulge && !tier && fine > 1.1) { // the fisheye magnifies, so draw larger first and keep the letters sharp
+    tier = ' fine';
+    try {
+      const big = layer('big', Math.round(W * fine), Math.round(H * fine)), widest = drive.widest;
+      drawClip(big, { ...c, blend: 'source-over' }, time, big.canvas.width, big.canvas.height, { ...drive, widest: widest && (() => { const b = widest(); return { w: b.w * fine, h: b.h * fine }; }) });
+      ctx.save(); ctx.globalCompositeOperation = c.blend; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(big.canvas, 0, 0, W, H); ctx.restore();
+    } finally { tier = ''; }
+    return;
+  }
   const { came } = drive, goes = local >= c.dur ? drive.goes : undefined, busy = c.type === 'text' && came && local < Math.max(transDur(c), c.keep.in.dur + (c.keep.in.gap ?? 0) * graphemes(clipText(c)).length); // letters still on their way
   const hand = c.type !== 'text' ? null : goes ? handOver(ctx, c, goes, W, H, u, t => drive.beat(t - c.start)) : busy ? handOver(ctx, came, c, W, H, u, t => drive.beat(t - c.start)) : null;
   const text = c.type === 'text' ? prepText(ctx, c, W, u, !!came || !!goes) : null;
@@ -841,7 +859,7 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
   }
   if (c.type === 'text' && fx.any) { // pictures get theirs in bake()
     const g = layer('fx', W, H); g.drawImage(src.canvas, 0, 0);
-    applyEffects(g, c, fx.v, time, Math.max(W, H), 0, false); applyGlow(g, fx.v.glow, Math.max(W, H)); src = g;
+    applyEffects(g, c, fx.v, time, Math.max(W, H), 0, false, hand ? hand.lens(goes ? local - c.dur : local) : lensOf(c, text!, a.p, u)); applyGlow(g, fx.v.glow, Math.max(W, H)); src = g;
   }
 
   ctx.save();
