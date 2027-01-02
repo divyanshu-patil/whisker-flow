@@ -167,12 +167,12 @@ export function newClip<T extends Clip['type']>(type: T, props: Partial<ClipOf<T
     text: () => ({ ...visual(), out: { type: 'puff' as const, dur: 0.2 }, lyric: false, size: 170, font: 'Italianno', weight: 400, italic: false, color: '#121318', accent: '#ff2e4d', gradient: false, color2: '#ff2e4d', caps: 'none', box: { a: 0, color: '#ffffff', pad: 28, radius: 24, same: false },
       align: 'center', spacing: 0, leading: 0.95, wrap: 0.86, sx: 1, sy: 1, skew: 0, px: 0, py: 0,
       reveal: 'word', unit: { type: 'blur', dur: 0.12 }, leave: { type: 'none', dur: 0.2 }, flow: true, curve: 0, words: [],
-      keep: { ease: 'smooth' as const, in: { type: 'grow' as const, dur: 0.3, gap: 0.02 }, out: { type: 'grow' as const, dur: 0.25, gap: 0 } } }),
+      keep: { blur: 8, warp: 25, ease: 'smooth' as const, in: { type: 'grow' as const, dur: 0.3, gap: 0.02 }, out: { type: 'grow' as const, dur: 0.25, gap: 0 } } }),
     audio: () => ({ asset: '', volume: 1, pan: 0, fadeIn: 0, fadeOut: 0, low: 0, mid: 0, high: 0, reverb: 0 }),
   }[type]();
   const c = { ...base, ...own, ...props } as Clip;
   if (c.type !== 'audio') { c.effects = { ...NO_EFFECTS, ...c.effects }; c.in = fill(c.in); c.out = fill(c.out); }
-  if (c.type === 'text') { c.unit = fill(c.unit); c.leave = fill(c.leave); c.keep = { ...c.keep, in: fill(c.keep.in), out: fill(c.keep.out) }; c.box = { ...c.box, same: !!c.box.same }; }
+  if (c.type === 'text') { c.unit = fill(c.unit); c.leave = fill(c.leave); c.keep = { ...c.keep, blur: c.keep.blur ?? 8, warp: c.keep.warp ?? 25, in: fill(c.keep.in), out: fill(c.keep.out) }; c.box = { ...c.box, same: !!c.box.same }; }
   return c as ClipOf<T>;
 }
 
@@ -809,7 +809,8 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
   else if (asset?.type === 'video') frame = frames?.get(c.id);
   const still = asset?.type === 'image' ? asset : undefined;
   const back = c.type === 'image' && c.backdrop && (frame ? backdrop(frame.canvas, frame.canvas.width, frame.canvas.height, W, H) : still && backdrop(frameAt(still, local * c.speed + c.offset)[0], still.w, still.h, W, H));
-  const paint = (g: Ctx, t: number, st: ReturnType<typeof state>) => {
+  const melts = c.type === 'text' && !goes && hand && c.trans.type === 'smooth';
+  const paint = (g: Ctx, t: number, st: ReturnType<typeof state>, part = melts ? 'ink' : 'all') => {
     const { p, units } = st, b = c.type === 'image' ? bake(still, c, t * c.speed + c.offset, frame, fx, time) : null, k = c.size * u / Math.max(b?.w ?? 1, b?.h ?? 1);
     const [bw, bh] = c.type === 'text' ? [text!.full.w + text!.px * 0.5, text!.full.h + text!.px * 0.3] : b ? [b.w * k, b.h * k] : [0, 0]; // room for swashes around text
     const own = shapeOf(c), em = c.size * u, turn = (deg: number, s: number, sx: number, sy: number, skew: number) => { g.rotate(deg * Math.PI / 180); g.transform(s * sx, 0, Math.tan(skew * Math.PI / 180) * s, s * sy, 0, 0); };
@@ -828,12 +829,12 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
       let box = c.box.a > 0 ? drive.widest?.() ?? boxSize(c, text!, t) : null, see = 1;
       if (box && goes) { if (goes.box.a > 0) box = null; else see = 1 - clamp(hand!.travel(t - c.dur)); } // the box goes over to the new text with the letters
       else if (box && came && hand && t < transDur(c)) { const q = hand.travel(t); if (came.box.a > 0 && !drive.widest) { const o = prepText(g, came, W, u).full; box = { w: lerp(o.w, box.w, q), h: lerp(o.h, box.h, q) }; g.font = fontOf(c, text!.px); g.letterSpacing = `${c.spacing * u}px`; } else if (!(came.box.a > 0)) see = clamp(q); }
-      if (box) {
+      if (box && part !== 'ink') {
         const pad = c.box.pad * u, w = box.w + pad * 2, h = box.h + pad;
         g.globalAlpha = c.box.a * see; g.fillStyle = c.box.color;
         g.beginPath(); g.roundRect(-w / 2, -h / 2, w, h, Math.min(c.box.radius * u, h / 2)); g.fill();
       }
-      for (const pass of c.border.w ? ['stroke', 'fill'] : ['fill']) for (const n of units) {
+      for (const pass of c.border.w ? ['stroke', 'fill'] : ['fill']) for (const n of part === 'box' ? [] : units) {
         g.save();
         const w = c.words[n.i];
         if (reshaped(w)) { g.translate(n.cx + (w.x ?? 0) * u, n.cy + (w.y ?? 0) * u); turn(w.r ?? 0, 1, w.sx ?? 1, w.sy ?? 1, w.skew ?? 0); g.translate(-n.cx - (w.px ?? 0) * em * n.k, -n.cy - (w.py ?? 0) * em * n.k); }
@@ -871,6 +872,14 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
       acc.drawImage(src.canvas, 0, 0);
     }
     src = acc;
+  }
+  if (melts) { // a morph is softest and most bent halfway. All letters at once, as blurring each one is slow and leaves dark spots where they overlap
+    const q = Math.sin(Math.PI * clamp(local / transDur(c))), ink = layer('ink', W, H), g = layer('morph', W, H);
+    ink.drawImage(src.canvas, 0, 0);
+    if (c.keep.warp * q > 0.1) shadePixels(ink, { ...NO_EFFECTS, wave: c.keep.warp * q }, c.tone, undefined, time, 0);
+    paint(g, local, a, 'box'); // stays sharp
+    if (c.keep.blur * q > 0.1) g.filter = `blur(${c.keep.blur * q * u}px)`;
+    g.drawImage(ink.canvas, 0, 0); g.filter = 'none'; src = g;
   }
   if (c.type === 'text' && fx.any) { // pictures get theirs in bake()
     const g = layer('fx', W, H); g.drawImage(src.canvas, 0, 0);
