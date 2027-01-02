@@ -64,7 +64,7 @@ vec2 warp(vec2 q) {
   if (f_ripple > 0.) c += c / max(r, 1e-3) * sin(r * 38. - time * 9.) * .022 * f_ripple;
   if (f_pixels > 0.) { float n = mix(160., 9., sqrt(f_pixels)); c = (floor(c * n) + .5) / n; }
   q = c / a + .5;
-  if (f_wave > 0.) q += f_wave * vec2(sin(q.y * 17. + time * 4.) * .035, cos(q.x * 12. + time * 3.) * .016);
+  if (f_wave != 0.) q += f_wave * vec2(sin(q.y * 17. + time * 4.) * .035, cos(q.x * 12. + time * 3.) * .016);
   if (f_vhs > 0.) {
     float line = floor(q.y * 240.), tick = floor(time * 24.), band = abs(q.y - fract(time * .17));
     q.x += f_vhs * ((h2(vec2(line, tick)) - .5) * .008 + drift(q.y * 9. + time * 5.) * .004 + exp(-band * band * 1400.) * (h2(vec2(line, tick + 9.)) - .3) * .09);

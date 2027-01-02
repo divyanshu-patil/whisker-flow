@@ -68,7 +68,7 @@ export interface TextClip extends VisualClip, Shape { // its x and y say where t
   align: 'left' | 'center' | 'right'; spacing: number; leading: number; wrap: number;
   reveal: Reveal; unit: Motion; leave: Motion; flow: boolean; // unit, leave: each word or letter coming in and going out
   curve: number; // bends the line: 100 is half a circle
-  keep: { ease: Ease; in: Motion; out: Motion; blur: number; warp: number }; // for the transition that keeps letters: how those travel, how new ones arrive, and how the old text's other ones leave. blur, warp: how much halfway through a morph
+  keep: { ease: Ease; in: Motion; out: Motion; blur: number; warp: number; spring: number }; // for the transition that keeps letters: how those travel, how new ones arrive, and how the old text's other ones leave. blur, warp: how much halfway through a morph. spring: how far it swings back after
 }
 export interface AudioClip extends BaseClip { type: 'audio'; asset: string; volume: number; pan: number; fadeIn: number; fadeOut: number; low: number; mid: number; high: number; reverb: number }
 export type Clip = ImageClip | TextClip | AudioClip;

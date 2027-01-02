@@ -167,12 +167,12 @@ export function newClip<T extends Clip['type']>(type: T, props: Partial<ClipOf<T
     text: () => ({ ...visual(), out: { type: 'puff' as const, dur: 0.2 }, lyric: false, size: 170, font: 'Italianno', weight: 400, italic: false, color: '#121318', accent: '#ff2e4d', gradient: false, color2: '#ff2e4d', caps: 'none', box: { a: 0, color: '#ffffff', pad: 28, radius: 24, same: false },
       align: 'center', spacing: 0, leading: 0.95, wrap: 0.86, sx: 1, sy: 1, skew: 0, px: 0, py: 0,
       reveal: 'word', unit: { type: 'blur', dur: 0.12 }, leave: { type: 'none', dur: 0.2 }, flow: true, curve: 0, words: [],
-      keep: { blur: 8, warp: 25, ease: 'smooth' as const, in: { type: 'grow' as const, dur: 0.3, gap: 0.02 }, out: { type: 'grow' as const, dur: 0.25, gap: 0 } } }),
+      keep: { blur: 8, warp: 25, spring: 40, ease: 'smooth' as const, in: { type: 'grow' as const, dur: 0.3, gap: 0.02 }, out: { type: 'grow' as const, dur: 0.25, gap: 0 } } }),
     audio: () => ({ asset: '', volume: 1, pan: 0, fadeIn: 0, fadeOut: 0, low: 0, mid: 0, high: 0, reverb: 0 }),
   }[type]();
   const c = { ...base, ...own, ...props } as Clip;
   if (c.type !== 'audio') { c.effects = { ...NO_EFFECTS, ...c.effects }; c.in = fill(c.in); c.out = fill(c.out); }
-  if (c.type === 'text') { c.unit = fill(c.unit); c.leave = fill(c.leave); c.keep = { ...c.keep, blur: c.keep.blur ?? 8, warp: c.keep.warp ?? 25, in: fill(c.keep.in), out: fill(c.keep.out) }; c.box = { ...c.box, same: !!c.box.same }; }
+  if (c.type === 'text') { c.unit = fill(c.unit); c.leave = fill(c.leave); c.keep = { ...c.keep, blur: c.keep.blur ?? 8, warp: c.keep.warp ?? 25, spring: c.keep.spring ?? 40, in: fill(c.keep.in), out: fill(c.keep.out) }; c.box = { ...c.box, same: !!c.box.same }; }
   return c as ClipOf<T>;
 }
 
@@ -508,6 +508,9 @@ export function asShown(p: Project, c: TextClip, next = leaving(p)): TextClip {
   const came = textBefore(p, c, next), goes = keeps(c, next.get(c.id));
   return !came && !goes ? c : { ...c, ...(came && c.reveal !== 'karaoke' && { reveal: 'all' as const }), ...(goes && { leave: { ...c.leave, type: 'none' as const } }), words: c.words.map(w => ({ ...w, ...(came && { in: undefined }), ...(goes && { out: undefined }) })) };
 }
+// How far a morph of D seconds is bent at s: up to 1 halfway and back to 0, then past it the other way like a spring, still again after another T seconds.
+export const swing = (s: number, D: number, T: number) => (s < D ? Math.sin(Math.PI * clamp(s / D)) : s < D + T ? -Math.sin((s - D) * 16) * Math.exp((D - s) * 4) * (1 - (s - D) / T) : 0);
+const ringing = (c: TextClip) => (c.keep.spring ? Math.min(0.6, c.dur - transDur(c)) : 0);
 // The letters of a (the old text) and b (the new one) while one turns into the other, s seconds after b started. p: how far along, eased.
 // ponytail: a kept letter takes the new text's font at once. Fade between two glyphs if texts with different fonts ever need it.
 function handOver(ctx: Ctx, a: TextClip, b: TextClip, W: number, H: number, u: number, beat: (time: number) => number) {
@@ -799,7 +802,7 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
     } finally { tier = ''; }
     return;
   }
-  const { came } = drive, goes = local >= c.dur ? drive.goes : undefined, busy = c.type === 'text' && came && local < Math.max(transDur(c), c.trans.type === 'smooth' ? 0 : c.keep.in.dur + (c.keep.in.gap ?? 0) * graphemes(clipText(c)).length); // letters still on their way
+  const { came } = drive, goes = local >= c.dur ? drive.goes : undefined, busy = c.type === 'text' && came && local < (c.trans.type === 'smooth' ? transDur(c) + ringing(c) : Math.max(transDur(c), c.keep.in.dur + (c.keep.in.gap ?? 0) * graphemes(clipText(c)).length)); // letters still on their way
   const hand = c.type !== 'text' ? null : goes ? handOver(ctx, c, goes, W, H, u, t => drive.beat(t - c.start)) : busy ? handOver(ctx, came, c, W, H, u, t => drive.beat(t - c.start)) : null;
   const text = c.type === 'text' ? prepText(ctx, c, W, u, !!came || !!goes) : null;
   const state = (t: number) => ({ p: place(c, t, W, H, u, drive), units: c.type !== 'text' ? [] : !hand ? textUnits(c, text!, t) : goes ? hand.old(t - c.dur) : hand.new(t) });
@@ -874,12 +877,13 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
     src = acc;
   }
   if (melts) { // a morph is softest and most bent halfway. All letters at once, as blurring each one is slow and leaves dark spots where they overlap
-    const q = Math.sin(Math.PI * clamp(local / transDur(c))), ink = layer('ink', W, H), g = layer('morph', W, H);
+    const D = transDur(c), bend = swing(local, D, ringing(c)), spring = c.keep.spring / 100, soft = local < D ? bend * c.keep.blur * u : 0, wave = bend * c.keep.warp * (local < D ? 1 : spring), ink = layer('ink', W, H), g = layer('morph', W, H);
     ink.drawImage(src.canvas, 0, 0);
-    if (c.keep.warp * q > 0.1) shadePixels(ink, { ...NO_EFFECTS, wave: c.keep.warp * q }, c.tone, undefined, time, 0);
+    if (Math.abs(wave) > 0.1) shadePixels(ink, { ...NO_EFFECTS, wave }, c.tone, undefined, time, 0);
     paint(g, local, a, 'box'); // stays sharp
-    if (c.keep.blur * q > 0.1) g.filter = `blur(${c.keep.blur * q * u}px)`;
-    g.drawImage(ink.canvas, 0, 0); g.filter = 'none'; src = g;
+    if (soft > 0.1) g.filter = `blur(${soft}px)`;
+    const [x, y] = lensOf(c, text!, a.p, u), pull = bend * spring * 0.1; // wider and flatter, then narrower and taller
+    g.translate(x, y); g.scale(1 + pull, 1 - pull); g.drawImage(ink.canvas, -x, -y); src = g;
   }
   if (c.type === 'text' && fx.any) { // pictures get theirs in bake()
     const g = layer('fx', W, H); g.drawImage(src.canvas, 0, 0);

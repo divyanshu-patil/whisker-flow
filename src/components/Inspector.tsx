@@ -360,6 +360,7 @@ const AnimationPanel = ({ c }: { c: TextClip | ImageClip }) => {
             <Choice label="Morph curve" {...b.str('keep.ease')} options={CURVES} />
             <Num label="Blur" min={0} max={60} {...b.num('keep.blur')} />
             <Num label="Warp" min={0} max={100} {...b.num('keep.warp')} />
+            <Num label="Springiness" min={0} max={100} {...b.num('keep.spring')} />
           </>}
           {c.type === 'text' && c.trans.type === 'letters' && <>
             <p className="hint">Letters in both texts move to their new place. This text then shows all at once, instead of by its own reveal.</p>

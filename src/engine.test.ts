@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { asShown, cutWords, keptLetters, limitLyrics, parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, resizeBox, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
+import { asShown, cutWords, keptLetters, limitLyrics, parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, resizeBox, swing, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
 import { partners, trace } from './morph.ts';
 import { formatTimecode, parseTimecode } from './timecode.ts';
 import type { Clip, Project } from './types.ts';
@@ -145,6 +145,8 @@ const ring = Array.from({ length: 400 }, (_, i) => { const r = Math.hypot(i % 20
 assert.equal(loops.length, 2); assert.ok(loops[0].area > 150 && loops[1].area < -15 && loops[1].area > -45);
 const mates = (a: string, b: string) => partners(row(a), row(b), 400).map(([i, j]) => row(a)[i].s + row(b)[j].s).join(' ');
 assert.equal(mates('cat', 'cut'), 'cc au tt'); assert.equal(mates('a', 'xyz'), 'ax ay az'); assert.equal(mates('xyz', 'a'), 'xa ya za'); assert.equal(mates('', 'abc'), '');
+const sway = (s: number) => swing(s, 0.4, 0.6); // the spring: bends, lands, swings back less far, and is still at the end
+assert.ok(sway(0) === 0 && sway(0.2) === 1 && Math.abs(sway(0.3999) - sway(0.4001)) < 0.01 && sway(0.5) < -0.3 && sway(0.5) > -1 && Math.abs(sway(0.9999)) < 1e-3 && sway(1) === 0);
 // pictures fitted to lyric lines: repeated when too few, shared when too many, always up to the last line's end
 const two = [{ start: 1, dur: 2 }, { start: 3, dur: 4 }];
 assert.deepEqual(lyricSlots(two, 1), [{ i: 0, start: 1, dur: 2 }, { i: 0, start: 3, dur: 4 }]);
