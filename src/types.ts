@@ -4,7 +4,7 @@ export type AnimName = 'none' | 'blur' | 'fade' | 'pop' | 'zoom' | 'rise' | 'whi
   | 'maskUp' | 'maskDown' | 'wipe' | 'flip' | 'turn' | 'stretch' | 'elastic' | 'swing' | 'skew' | 'slam' | 'grow' | 'flicker' | 'glitch' | 'puff' | 'own'; // own: made by hand, see Motion
 export type LoopName = 'none' | 'float' | 'pulse' | 'wiggle' | 'sway' | 'jitter' | 'shake' | 'spin' | 'beat' | 'wave' | 'drift' | 'heartbeat' | 'flicker';
 export type TransName = 'none' | 'dissolve' | 'flash' | 'black' | 'push' | 'pushUp' | 'zoom' | 'spin' | 'blur'
-  | 'pushRight' | 'pushDown' | 'wipe' | 'iris' | 'rush' | 'glitch' | 'pixels' | 'swirl' | 'ripple' | 'leak' | 'shake' | 'letters';
+  | 'pushRight' | 'pushDown' | 'wipe' | 'iris' | 'rush' | 'glitch' | 'pixels' | 'swirl' | 'ripple' | 'leak' | 'shake' | 'letters' | 'smooth';
 export type Ease = 'smooth' | 'linear' | 'in' | 'out' | 'back' | 'elastic' | 'bounce' | 'hold';
 export type EffectName = 'glow' | 'rays' | 'leak' | 'bokeh' | 'sparkle' | 'strobe' | 'blur' | 'zoomblur' | 'shake' | 'split' | 'sharpen' | 'vignette' | 'vhs' | 'glitch' | 'scan' | 'film' | 'grain'
   | 'wave' | 'ripple' | 'swirl' | 'bulge' | 'mirror' | 'tiles' | 'kaleido' | 'pixels' | 'warm' | 'duotone' | 'poster' | 'thermal' | 'invert' | 'neon' | 'sketch' | 'dots' | 'snow' | 'rain';

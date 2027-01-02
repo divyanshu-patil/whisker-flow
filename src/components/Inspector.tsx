@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useReducer, useRef, useState } from 'react';
-import { ANIMS, BLENDS, clipText, EASES, LOOPS, MASKS, newClip, REVEALS, setClipText, span, spreadWords, toOwn, TRANS, valueAt } from '../engine.ts';
+import { ANIMS, BLENDS, clipText, EASES, LOOPS, MASKS, newClip, REVEALS, setClipText, span, spreadWords, TEXT_ONLY, toOwn, TRANS, valueAt } from '../engine.ts';
 import { EFFECT_NAMES, EFFECTS } from '../fx.ts';
 import { nearestWeight, weightsOf } from '../fonts.ts';
 import { EFFECT_SETS, RAMPS, TEXT_STYLES } from '../styles.ts';
 import { applyLayout, applyStyle, canCut, copyMotion, cutAll, deleteStyle, edit, editOne, editWords, fitFrame, hasCut, isLocked, isPicture, isVideo, keysHere, limitOne, linked, localTime, lyricClips, markBeats, mediaDur, motions, myStyles, normalize, onTick, pickedWords, pivotTo, PLACES, placeIn, previewClip, read, replaceImage, saveStyle, select, selected, separatePicked, setCrop, targets, undoCut, setEase, setEffects, setPivot, setWordPivot, setRamp, setSpeed, setTiming, setUi, toAllLyrics, toggleCrop, transitionEverywhere, twins, useStore } from '../store.ts';
-import type { Animatable, AudioClip, Ease, EffectName, ImageClip, Motion, Project, Shape, TextClip, VisualClip } from '../types.ts';
+import type { Animatable, AudioClip, Ease, EffectName, ImageClip, Motion, Project, Shape, TextClip, TransName, VisualClip } from '../types.ts';
 import { Check, Choice, Color, Num, Section, TimeField } from './controls.tsx';
 import FontPicker from './FontPicker.tsx';
 
@@ -353,8 +353,12 @@ const AnimationPanel = ({ c }: { c: TextClip | ImageClip }) => {
       {c.type === 'text' && <Section title={c.reveal === 'letter' ? 'Each letter out' : 'Each word out'} reset={b.reset('leave')} open={c.leave.type !== 'none'}><MotionFields label="Animation" small gap {...motionOf(c, 'leave')} /></Section>}
       {!(c.type === 'image' && c.below) && (
         <Section title={c.type === 'text' ? 'Transition from the text before' : 'Transition from the clip before'} reset={b.reset('trans', ...(c.type === 'text' ? ['keep'] : []))}>
-          <Choice label="Transition" {...b.str('trans.type')} options={names(TRANS).filter(([k]) => k !== 'letters' || c.type === 'text')} />
+          <Choice label="Transition" {...b.str('trans.type')} options={names(TRANS).filter(([k]) => !TEXT_ONLY.includes(k as TransName) || c.type === 'text')} />
           {c.trans.type !== 'none' && <Num label="Duration" min={0.1} max={2} step={0.05} unit=" s" {...b.num('trans.dur')} />}
+          {c.type === 'text' && c.trans.type === 'smooth' && <>
+            <p className="hint">The letters of the text before melt into the letters of this one. It then shows all at once, instead of by its own reveal.</p>
+            <Choice label="Morph curve" {...b.str('keep.ease')} options={CURVES} />
+          </>}
           {c.type === 'text' && c.trans.type === 'letters' && <>
             <p className="hint">Letters in both texts move to their new place. This text then shows all at once, instead of by its own reveal.</p>
             <Choice label="Slide curve" {...b.str('keep.ease')} options={CURVES} />

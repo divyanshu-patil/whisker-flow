@@ -2,6 +2,7 @@
 // so they cannot drift apart. No DOM access outside of canvas creation.
 
 import { EFFECT_NAMES, EFFECTS, needsShader, NO_EFFECTS, shadePixels, type Amounts } from './fx.ts';
+import { between, partners } from './morph.ts';
 import type { Animatable, AnimName, Asset, Assets, AudioClip, Blend, Clip, ClipOf, Ease, Frames, ImageAsset, ImageClip, LoopName, MaskName, Motion, OwnPose, Pose, Project, Reveal, Shape, TextClip, TransName, VisualClip, Word } from './types.ts';
 
 export const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -114,7 +115,8 @@ export const TRANS: Record<TransName, [name: string, poses: (p: number, w: numbe
   ripple: ['Ripple', p => [{ fx: { ripple: 100 * hump(p) } }, { fx: { ripple: 100 * hump(p) }, a: smooth(p) }]],
   leak: ['Light leak', p => [{ fx: { leak: 100 * hump(p), glow: 60 * hump(p) } }, { fx: { leak: 100 * hump(p), glow: 60 * hump(p) }, a: smooth(p) }]],
   shake: ['Shake', p => swap(p, { shake: 100, split: 40, blur: 15 }, 0.15)],
-  letters: ['Keep letters', () => [{}, {}]], // between two texts, see keptLetters
+  letters: ['Keep letters', () => [{}, {}]], // these two go between two texts, see handOver
+  smooth: ['Smooth (morph)', () => [{}, {}]],
 };
 const VEIL: Partial<Record<TransName, string>> = { flash: '#ffffff', black: '#000000' };
 
@@ -442,7 +444,7 @@ function onCanvas(c: TextClip | ImageClip, t: number, W: number, H: number): Lin
 const reshaped = (w: Word) => !!(w.x || w.y || w.r || w.skew || w.px || w.py || (w.sx ?? 1) !== 1 || (w.sy ?? 1) !== 1);
 
 // The visible pieces of a text clip at local time t.
-interface Unit { i: number; s: string; x: number; y: number; w: number; r: number; k: number; color: string; an: ReturnType<typeof mix>; cx: number; cy: number } // k: size of this word. cx, cy: its middle
+interface Unit { i: number; s: string; x: number; y: number; w: number; r: number; k: number; color: string; an: ReturnType<typeof mix>; cx: number; cy: number; path?: Path2D } // k: size of this word. cx, cy: its middle. path: drawn instead of s
 function textUnits(c: TextClip, m: Prepared, t: number) {
   const units: Unit[] = [], n = c.words.length, D = Math.max(0.001, c.unit.dur);
   // from: when the word comes in, or null if it is simply there
@@ -498,7 +500,8 @@ export function keptLetters(a: Piece[], b: Piece[]): Map<number, number> {
   return kept;
 }
 const blend = (a: string, b: string, p: number) => `#${[1, 3, 5].map(i => Math.round(clamp(lerp(parseInt(a.slice(i, i + 2), 16), parseInt(b.slice(i, i + 2), 16), p), 0, 255)).toString(16).padStart(2, '0')).join('')}`;
-const keeps = (a?: Clip, b?: Clip): boolean => a?.type === 'text' && b?.type === 'text' && b.trans.type === 'letters';
+export const TEXT_ONLY: TransName[] = ['letters', 'smooth'];
+const keeps = (a?: Clip, b?: Clip): boolean => a?.type === 'text' && b?.type === 'text' && TEXT_ONLY.includes(b.trans.type);
 const textBefore = (p: Project, c: Clip, next: ReturnType<typeof leaving>) => p.clips.find((o): o is TextClip => o.type === 'text' && next.get(o.id) === c && keeps(o, c));
 // A text whose letters come from the one before is there as a whole from the start, and one that hands them on does not take them out itself.
 export function asShown(p: Project, c: TextClip, next = leaving(p)): TextClip {
@@ -520,23 +523,35 @@ function handOver(ctx: Ctx, a: TextClip, b: TextClip, W: number, H: number, u: n
       turn: (n: Unit) => p.r + (c.words[n.i].r ?? 0) + n.r * 180 / Math.PI,
     };
   };
-  const first = [look(a, ready[0], 0), look(b, ready[1], 0)].map(q => q.units.map(n => { const [x, y] = q.out(n); return { i: n.i, s: n.s, x, y }; })), kept = keptLetters(first[0], first[1]), gone = new Set(kept.values()); // matched once, at the cut, so a moving text does not change partners
+  const first = [look(a, ready[0], 0), look(b, ready[1], 0)].map(q => q.units.map(n => { const [x, y] = q.out(n); return { i: n.i, s: n.s, x, y }; })), morphs = b.trans.type === 'smooth', turned = morphs ? partners(first[0], first[1], 4 * ready[1].px) : [], kept = morphs ? new Map<number, number>() : keptLetters(first[0], first[1]), gone = new Set(kept.values()); // matched once, at the cut, so a moving text does not change partners
+  const shapes = new Map<string, Path2D>(); // to the nearest hundredth, as motion blur asks for almost the same one many times
   const travel = (s: number) => EASES[b.keep.ease][1](clamp(s / D));
   return {
     travel,
     lens: (s: number) => { const A = look(a, ready[0], s).lens, B = look(b, ready[1], s).lens, q = clamp(travel(s)); return A.map((v, i) => lerp(v, B[i], q)); }, // both texts share one lens on the way
     old: (s: number) => {
+      if (morphs) return []; // the new text draws them all
       const m = b.keep.out, rest = look(a, ready[0], s).units.filter((_, j) => !gone.has(j)), dur = Math.max(0.001, Math.min(m.dur, D)), gap = Math.min(m.gap ?? 0, (D - dur) / Math.max(1, rest.length - 1)); // all gone when the transition ends
       return rest.map((n, j) => ({ ...n, an: mix(n.an, m.type === 'none' ? { a: s < D / 2 ? 1 : 0 } : motionPose(m, 1 - clamp((s - j * gap) / dur), 0.12)) }));
     },
     new: (s: number) => {
       const A = look(a, ready[0], s), B = look(b, ready[1], s), p = travel(s), m = b.keep.in; let fresh = 0;
+      const onWay = (n: Unit, o: Unit): Unit => {
+        const [x, y] = B.back(n, ...(A.out(o) as [number, number])), [aw, ah] = A.size(o), [bw, bh] = B.size(n), turn = ((A.turn(o) - B.turn(n)) % 360 + 540) % 360 - 180;
+        return { ...n, x: lerp(x, n.x, p), y: lerp(y, n.y, p), r: n.r + turn * (1 - p) * Math.PI / 180, color: blend(o.color, n.color, p), an: mix(n.an, { sx: lerp(aw / (bw || 1), 1, p), sy: lerp(ah / (bh || 1), 1, p) }) };
+      };
+      if (morphs) return s >= D || !A.units.length ? B.units : turned.map(([i, j]) => {
+        const o = A.units[i], n = B.units[j], q = onWay(n, o), glyph = (c: TextClip, m: Prepared, s: string) => ({ s, font: (px: number) => fontOf(c, px), spacing: c.spacing * u / m.px });
+        if (/\p{Extended_Pictographic}/u.test(o.s + n.s)) return o.s === n.s ? q : { ...q, s: p < 0.5 ? o.s : n.s, an: mix(q.an, { s: Math.abs(1 - 2 * p) }) }; // emoji have no outline: one shrinks away, the other grows
+        const at = Math.round(p * 100) / 100, id = `${o.s} ${n.s} ${at}`; let path = shapes.get(id);
+        if (!path) shapes.set(id, (path = between(glyph(a, ready[0], o.s), glyph(b, ready[1], n.s), at, ready[1].px)));
+        return { ...q, path };
+      });
       return B.units.map((n, j) => {
         const o = A.units[kept.get(j) ?? -1];
         if (!o) return { ...n, an: mix(n.an, m.type === 'none' ? { a: s < D / 2 ? 0 : 1 } : motionPose(m, clamp((s - fresh++ * (m.gap ?? 0)) / Math.max(0.001, m.dur)), 0.12)) };
         if (s >= D) return n;
-        const [x, y] = B.back(n, ...(A.out(o) as [number, number])), [aw, ah] = A.size(o), [bw, bh] = B.size(n), turn = ((A.turn(o) - B.turn(n)) % 360 + 540) % 360 - 180;
-        return { ...n, x: lerp(x, n.x, p), y: lerp(y, n.y, p), r: n.r + turn * (1 - p) * Math.PI / 180, color: blend(o.color, n.color, p), an: mix(n.an, { sx: lerp(aw / (bw || 1), 1, p), sy: lerp(ah / (bh || 1), 1, p) }) };
+        return onWay(n, o);
       });
     },
   };
@@ -784,7 +799,7 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
     } finally { tier = ''; }
     return;
   }
-  const { came } = drive, goes = local >= c.dur ? drive.goes : undefined, busy = c.type === 'text' && came && local < Math.max(transDur(c), c.keep.in.dur + (c.keep.in.gap ?? 0) * graphemes(clipText(c)).length); // letters still on their way
+  const { came } = drive, goes = local >= c.dur ? drive.goes : undefined, busy = c.type === 'text' && came && local < Math.max(transDur(c), c.trans.type === 'smooth' ? 0 : c.keep.in.dur + (c.keep.in.gap ?? 0) * graphemes(clipText(c)).length); // letters still on their way
   const hand = c.type !== 'text' ? null : goes ? handOver(ctx, c, goes, W, H, u, t => drive.beat(t - c.start)) : busy ? handOver(ctx, came, c, W, H, u, t => drive.beat(t - c.start)) : null;
   const text = c.type === 'text' ? prepText(ctx, c, W, u, !!came || !!goes) : null;
   const state = (t: number) => ({ p: place(c, t, W, H, u, drive), units: c.type !== 'text' ? [] : !hand ? textUnits(c, text!, t) : goes ? hand.old(t - c.dur) : hand.new(t) });
@@ -828,8 +843,8 @@ function drawClip(ctx: Ctx, c: TextClip | ImageClip, time: number, W: number, H:
         g.translate(q.x * u, q.y * u + q.h * tall); g.rotate(q.r * Math.PI / 180); g.transform(s * q.sx, 0, Math.tan(q.skew * Math.PI / 180) * s, s * q.sy, 0, 0);
         g.globalAlpha = clamp(q.a);
         if (q.b > 0.3) g.filter = `blur(${q.b * u}px)`;
-        if (pass === 'stroke') { g.strokeStyle = c.border.color; g.lineWidth = c.border.w * 2 * u / n.k; g.strokeText(n.s, 0, 0); }
-        else { g.fillStyle = c.gradient ? shade(g, text!.px, n.color, c.color2) : n.color; g.fillText(n.s, 0, 0); }
+        if (pass === 'stroke') { g.strokeStyle = c.border.color; g.lineWidth = c.border.w * 2 * u / n.k; n.path ? g.stroke(n.path) : g.strokeText(n.s, 0, 0); }
+        else { g.fillStyle = c.gradient ? shade(g, text!.px, n.color, c.color2) : n.color; n.path ? g.fill(n.path) : g.fillText(n.s, 0, 0); }
         g.restore();
       }
     } else if (b) {
@@ -892,9 +907,9 @@ export function render(ctx: Ctx, p: Project, t: number, assets: Assets, frames?:
   const next = leaving(p), beat = beatPulse(p, assets), u = Math.min(W, H) / 1080;
   const pose = (c: VisualClip, q: number) => TRANS[c.trans.type][1](clamp(q / transDur(c)), W / u, H / u);
   const list = stack(p, t, next);
-  list.forEach((c, i) => { if (list[i + 1] && next.get(c.id) === list[i + 1] && keeps(c, list[i + 1])) [list[i], list[i + 1]] = [list[i + 1], c]; }); // letters that leave go over the new text's box
+  list.forEach((c, i) => { if (list[i + 1] && next.get(c.id) === list[i + 1] && keeps(c, list[i + 1]) && list[i + 1].trans.type === 'letters') [list[i], list[i + 1]] = [list[i + 1], c]; }); // letters that leave go over the new text's box
   for (const c of list) {
-    const n = next.get(c.id), came = c.type === 'text' ? textBefore(p, c, next) : undefined, goes = keeps(c, n) ? n as TextClip : undefined, arrives = c.trans.type !== 'none' && (c.trans.type !== 'letters' || came) ? c : null;
+    const n = next.get(c.id), came = c.type === 'text' ? textBefore(p, c, next) : undefined, goes = keeps(c, n) ? n as TextClip : undefined, arrives = c.trans.type !== 'none' && (!TEXT_ONLY.includes(c.trans.type) || came) ? c : null;
     // The clip leaving stays solid under one that covers the frame. Under text or a sticker it would show, so it fades.
     const b = n?.type === 'image' && !n.key.on && n.mask.type === 'none' && bounds(ctx, n, t, assets), covered = !!b && ((n as ImageClip).backdrop || (!b.r && b.w >= W - 1 && b.h >= H - 1));
     const leave = (s: number) => { if (goes) return {}; const q = pose(n!, s - c.dur)[0]; return covered || q.a !== undefined ? q : { ...q, a: 1 - smooth(clamp((s - c.dur) / transDur(n!))) }; };
