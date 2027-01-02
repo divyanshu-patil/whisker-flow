@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { asShown, cutWords, keptLetters, limitLyrics, parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, resizeBox, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
+import { asShown, cutWords, keptLetters, limitLyrics, parseLyrics, newClip, splitClip, trimClip, setClipText, clipText, layoutWords, tokenize, carve, findBeats, setKey, removeKey, valueAt, frameSize, isCovered, sourceTime, span, reach, rate, stack, leaving, recrop, dragCrop, resizeBox, swing, motionPose, toOwn, lyricSlots, projectEnd, splitWords } from './engine.ts';
+import { partners, trace } from './morph.ts';
 import { formatTimecode, parseTimecode } from './timecode.ts';
 import type { Clip, Project } from './types.ts';
 
@@ -139,6 +140,13 @@ assert.equal(kept2('hey', 'been'), 'e0>0'); assert.equal(kept2('ab', 'cd'), '');
 const t1 = newClip('text', { id: 'k1', track: 'V', start: 0, dur: 2, words: tokenize('old'), leave: { type: 'pop', dur: 0.2 } }), t2 = newClip('text', { id: 'k2', track: 'V', start: 2, dur: 2, words: tokenize('new'), trans: { type: 'letters', dur: 0.5 } }), far = { ...t2, start: 2.5 };
 const two2 = (b: typeof t2) => ({ tracks: reelOf.tracks, clips: [t1, b] }) as unknown as Project;
 assert.deepEqual([asShown(two2(t2), t2).reveal, asShown(two2(t2), t1).leave.type, asShown(two2(far), far).reveal, asShown(two2(far), t1).leave.type], ['all', 'none', 'word', 'pop']); // only between texts that touch
+// morphing: a ring has an outline and a hole that runs the other way, and every letter on both sides gets a partner, in order
+const ring = Array.from({ length: 400 }, (_, i) => { const r = Math.hypot(i % 20 - 9.5, Math.floor(i / 20) - 9.5); return r < 8 && r > 3 ? 255 : 0; }), loops = trace(ring, 20, 20);
+assert.equal(loops.length, 2); assert.ok(loops[0].area > 150 && loops[1].area < -15 && loops[1].area > -45);
+const mates = (a: string, b: string) => partners(row(a), row(b), 400).map(([i, j]) => row(a)[i].s + row(b)[j].s).join(' ');
+assert.equal(mates('cat', 'cut'), 'cc au tt'); assert.equal(mates('a', 'xyz'), 'ax ay az'); assert.equal(mates('xyz', 'a'), 'xa ya za'); assert.equal(mates('', 'abc'), '');
+const sway = (s: number) => swing(s, 0.4, 0.6); // the spring: bends, lands, swings back less far, and is still at the end
+assert.ok(sway(0) === 0 && sway(0.2) === 1 && Math.abs(sway(0.3999) - sway(0.4001)) < 0.01 && sway(0.5) < -0.3 && sway(0.5) > -1 && Math.abs(sway(0.9999)) < 1e-3 && sway(1) === 0);
 // pictures fitted to lyric lines: repeated when too few, shared when too many, always up to the last line's end
 const two = [{ start: 1, dur: 2 }, { start: 3, dur: 4 }];
 assert.deepEqual(lyricSlots(two, 1), [{ i: 0, start: 1, dur: 2 }, { i: 0, start: 3, dur: 4 }]);
